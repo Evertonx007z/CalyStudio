@@ -836,7 +836,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startHardwareExport() {
         val project = _editorState.value.project ?: return
-        setPlaying(false)
+        pauseAndClearPreview()
         CalyExportService.start(appContext, project)
     }
 

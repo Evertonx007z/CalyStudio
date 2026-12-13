@@ -17,8 +17,11 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -146,6 +149,17 @@ class CalyExportService : Service() {
             .setEnableFallback(true)
             .build()
 
+        val decoderFactory = DefaultDecoderFactory.Builder(this)
+            .setEnableDecoderFallback(true)
+            .build()
+
+        val assetLoaderFactory = DefaultAssetLoaderFactory(
+            this,
+            decoderFactory,
+            Clock.DEFAULT,
+            null
+        )
+
         val targetMime = when (project.exportSettings.codec) {
             ExportCodec.HEVC -> MimeTypes.VIDEO_H265
             ExportCodec.H264 -> MimeTypes.VIDEO_H264
@@ -155,6 +169,7 @@ class CalyExportService : Service() {
         ExportStateBus.emit(ExportUiState.Exporting(0, 0L))
 
         val transformer = Transformer.Builder(this)
+            .setAssetLoaderFactory(assetLoaderFactory)
             .setEncoderFactory(encoderFactory)
             .setVideoMimeType(targetMime)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -162,7 +177,7 @@ class CalyExportService : Service() {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     mainHandler.removeCallbacks(progressRunnable)
                     activeTransformer = null
-                    val elapsed = System.currentTimeMillis() - startTimeMs
+                    val finalDuration = exportResult.durationMs.takeIf { it > 0L } ?: project.totalDurationMs
                     val publishedUri = publishToGallery(outFile, outFile.name)
                     val fileSize = outFile.length()
                     if (publishedUri != null) {
@@ -172,7 +187,7 @@ class CalyExportService : Service() {
                                 outputUri = publishedUri,
                                 displayName = outFile.name,
                                 fileSizeBytes = fileSize,
-                                durationMs = elapsed
+                                durationMs = finalDuration
                             )
                         )
                     } else {
@@ -181,7 +196,7 @@ class CalyExportService : Service() {
                                 outputUri = Uri.fromFile(outFile),
                                 displayName = outFile.name,
                                 fileSizeBytes = fileSize,
-                                durationMs = elapsed
+                                durationMs = finalDuration
                             )
                         )
                     }
@@ -197,7 +212,7 @@ class CalyExportService : Service() {
                     activeTransformer = null
                     outFile.delete()
                     ExportStateBus.emit(
-                        ExportUiState.Failed(exportException.localizedMessage ?: "Hardware export failed")
+                        ExportUiState.Failed(formatFriendlyExportError(exportException))
                     )
                     stopSelf()
                 }
@@ -207,6 +222,24 @@ class CalyExportService : Service() {
         activeTransformer = transformer
         transformer.start(composition, outFile.absolutePath)
         mainHandler.post(progressRunnable)
+    }
+
+    private fun formatFriendlyExportError(e: ExportException): String {
+        return when (e.errorCode) {
+            ExportException.ERROR_CODE_DECODER_INIT_FAILED,
+            ExportException.ERROR_CODE_DECODING_FAILED ->
+                "O decodificador de vídeo do aparelho ficou ocupado ou não suportou este formato. Tente novamente ou reduza a resolução/FPS."
+            ExportException.ERROR_CODE_ENCODER_INIT_FAILED,
+            ExportException.ERROR_CODE_ENCODING_FAILED,
+            ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED ->
+                "O codificador de hardware não suportou esta combinação de resolução/FPS/codec. Tente 1080p ou H.264."
+            ExportException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            ExportException.ERROR_CODE_IO_NO_PERMISSION ->
+                "Não foi possível acessar o arquivo de mídia original. Reimporte o clipe e tente novamente."
+            else -> e.cause?.localizedMessage?.take(140)
+                ?: e.localizedMessage?.take(140)
+                ?: "Falha inesperada durante a renderização (${e.errorCodeName})."
+        }
     }
 
     private fun cancelCurrentExport() {

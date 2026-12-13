@@ -272,10 +272,16 @@ fun EditorScreen(
         HardwareProfileDetector.resolvePreviewShortEdge(prefs.performanceMode, hardwareProfile)
     }
 
+    val isExportingNow = exportState is ExportUiState.Exporting
     var playerAttached by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(90L)
-        playerAttached = true
+    LaunchedEffect(uiState.showExportSheet, isExportingNow) {
+        if (uiState.showExportSheet || isExportingNow) {
+            playerAttached = false
+            onDisposePreview()
+        } else {
+            kotlinx.coroutines.delay(90L)
+            playerAttached = true
+        }
     }
 
     DisposableEffect(Unit) {
