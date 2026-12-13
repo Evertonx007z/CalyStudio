@@ -1,0 +1,913 @@
+package com.caly.studio
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.caly.studio.engine.media.CalyAudioDspProcessor
+import com.caly.studio.engine.nativecore.CalyNativeEngine
+import com.caly.studio.core.designsystem.StudioPreferencesRepository
+import com.caly.studio.core.model.AspectRatio
+import com.caly.studio.core.model.CalyProject
+import com.caly.studio.core.model.Clip
+import com.caly.studio.core.model.ExportResolution
+import com.caly.studio.core.model.ExportSettings
+import com.caly.studio.core.model.HardwareProfile
+import com.caly.studio.core.model.MediaKind
+import com.caly.studio.core.model.StudioPreferences
+import com.caly.studio.core.model.TrackType
+import com.caly.studio.core.timeline.TimelineEngine
+import com.caly.studio.core.timeline.TimelineHistory
+import com.caly.studio.engine.media.CalyExportService
+import com.caly.studio.engine.media.ExportStateBus
+import com.caly.studio.engine.media.ExportUiState
+import com.caly.studio.engine.media.HardwareProfileDetector
+import com.caly.studio.engine.media.MediaProbe
+import com.caly.studio.engine.media.ProjectRepository
+import com.caly.studio.engine.media.ThumbnailCache
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class InspectorTab {
+    NONE,
+    SPEED,
+    TRANSFORM,
+    COLOR,
+    AUDIO,
+    FADE,
+    PITCH_SPEED,
+    AUDIO_EQ,
+    BEATS
+}
+
+data class SplitEffectEvent(
+    val id: Long,
+    val trackIndex: Int,
+    val splitTimeMs: Long
+)
+
+data class DeleteEffectEvent(
+    val id: Long,
+    val trackIndex: Int,
+    val startPositionMs: Long,
+    val durationMs: Long,
+    val accentColorArgb: Long
+)
+
+data class PendingAudioConversion(
+    val clipId: String,
+    val clipName: String,
+    val targetAudioTrackId: String,
+    val desiredStartMs: Long
+)
+
+data class AudioMorphEffectEvent(
+    val id: Long,
+    val trackIndex: Int,
+    val startPositionMs: Long,
+    val durationMs: Long,
+    val fromColorArgb: Long,
+    val toColorArgb: Long
+)
+
+data class SmoothScrollRequest(
+    val id: Long,
+    val targetMs: Long
+)
+
+data class EditorUiState(
+    val project: CalyProject? = null,
+    val selectedClipId: String? = null,
+    val playheadMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val snapGuideMs: Long? = null,
+    val smoothScrollRequest: SmoothScrollRequest? = null,
+    val splitEffect: SplitEffectEvent? = null,
+    val deleteEffect: DeleteEffectEvent? = null,
+    val pendingAudioConversion: PendingAudioConversion? = null,
+    val audioMorphEffect: AudioMorphEffectEvent? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val inspectorTab: InspectorTab = InspectorTab.NONE,
+    val showExportSheet: Boolean = false,
+    val pixelsPerSecond: Float = 72f,
+    val thumbnailStrips: Map<String, List<Bitmap>> = emptyMap(),
+    val waveforms: Map<String, FloatArray> = emptyMap()
+) {
+    val selectedClip: Clip?
+        get() = project?.let { TimelineEngine.findClip(it, selectedClipId) }
+}
+
+@UnstableApi
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val preferencesRepo = StudioPreferencesRepository(appContext)
+    private val projectRepo = ProjectRepository(appContext)
+    private val thumbnailCache = ThumbnailCache(appContext)
+
+    val hardwareProfile: HardwareProfile = HardwareProfileDetector.detect(appContext)
+
+    val preferences: StateFlow<StudioPreferences> = preferencesRepo.preferencesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = StudioPreferences()
+    )
+
+    val exportState: StateFlow<ExportUiState> = ExportStateBus.state
+
+    private val _projects = MutableStateFlow<List<CalyProject>>(emptyList())
+    val projects: StateFlow<List<CalyProject>> = _projects.asStateFlow()
+
+    private val _projectCovers = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val projectCovers: StateFlow<Map<String, Bitmap>> = _projectCovers.asStateFlow()
+
+    private val _editorState = MutableStateFlow(EditorUiState())
+    val editorState: StateFlow<EditorUiState> = _editorState.asStateFlow()
+
+    val previewPlayer: ExoPlayer by lazy {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(appContext)
+            .setAudioAttributes(attrs, false)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+    }
+
+    val overlayPlayer: ExoPlayer by lazy {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(appContext)
+            .setAudioAttributes(attrs, false)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+    }
+
+    val liveAudioDsp = CalyAudioDspProcessor(applyFadeEnvelope = false)
+
+    val audioTrackPlayer: ExoPlayer by lazy {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf(liveAudioDsp))
+                    .build()
+            }
+        }
+        ExoPlayer.Builder(appContext, renderersFactory)
+            .setAudioAttributes(attrs, false)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
+    }
+
+    private var history: TimelineHistory? = null
+
+    fun pausePreview() {
+        _editorState.value = _editorState.value.copy(isPlaying = false)
+        previewPlayer.playWhenReady = false
+        overlayPlayer.playWhenReady = false
+        audioTrackPlayer.playWhenReady = false
+    }
+
+    fun pauseAndClearPreview() {
+        _editorState.value = _editorState.value.copy(isPlaying = false)
+        previewPlayer.playWhenReady = false
+        previewPlayer.stop()
+        previewPlayer.clearMediaItems()
+        overlayPlayer.playWhenReady = false
+        overlayPlayer.stop()
+        overlayPlayer.clearMediaItems()
+        audioTrackPlayer.playWhenReady = false
+        audioTrackPlayer.stop()
+        audioTrackPlayer.clearMediaItems()
+    }
+
+    init {
+        refreshProjects()
+    }
+
+    fun refreshProjects() {
+        viewModelScope.launch {
+            val list = projectRepo.listProjects()
+            _projects.value = list
+            list.forEach { proj ->
+                val firstVisual = proj.tracks
+                    .asSequence()
+                    .flatMap { it.clips.asSequence() }
+                    .firstOrNull { it.kind == MediaKind.VIDEO }
+                if (firstVisual != null && !_projectCovers.value.containsKey(proj.id)) {
+                    launch {
+                        val cover = thumbnailCache.loadCover(firstVisual.mediaUri)
+                        if (cover != null) {
+                            _projectCovers.value = _projectCovers.value + (proj.id to cover)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun updatePreferences(transform: (StudioPreferences) -> StudioPreferences) {
+        viewModelScope.launch {
+            preferencesRepo.update(transform)
+        }
+    }
+
+    fun createAndOpenProject(
+        name: String,
+        aspectRatio: AspectRatio,
+        frameRate: Int = 30,
+        resolution: ExportResolution = ExportResolution.FHD_1080P,
+        initialMediaUris: List<Uri> = emptyList(),
+        autoDetectRatio: Boolean = false,
+        onOpened: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val created = projectRepo.createProject(name, aspectRatio, frameRate, resolution)
+            var working = created
+            var lastClipId: String? = null
+            var detectedRatio = aspectRatio
+
+            if (initialMediaUris.isNotEmpty()) {
+                for ((index, uri) in initialMediaUris.withIndex()) {
+                    takePersistableRead(uri)
+                    val probed = MediaProbe.probe(appContext, uri, null)
+                    if (index == 0 && autoDetectRatio && probed.kind == MediaKind.VIDEO) {
+                        detectedRatio = AspectRatio.fromDimensions(probed.width, probed.height)
+                        working = TimelineEngine.setAspectRatio(working, detectedRatio)
+                    }
+                    val clip = MediaProbe.toClip(probed, startPositionMs = -1L)
+                    working = TimelineEngine.addClip(working, clip)
+                    lastClipId = clip.id
+                }
+                working = projectRepo.saveProject(working)
+            }
+
+            refreshProjects()
+            setActiveProject(working, initialSelectionId = lastClipId)
+            onOpened(working.id)
+        }
+    }
+
+    fun quickEditVideos(uris: List<Uri>, onOpened: (String) -> Unit) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            takePersistableRead(uris.first())
+            val firstProbe = MediaProbe.probe(appContext, uris.first(), null)
+            val baseName = firstProbe.displayName.substringBeforeLast('.').ifBlank { "Edição Rápida" }
+            val detectedRatio = AspectRatio.fromDimensions(firstProbe.width, firstProbe.height)
+            val detectedRes = when {
+                minOf(firstProbe.width, firstProbe.height) >= 2000 -> ExportResolution.UHD_4K
+                minOf(firstProbe.width, firstProbe.height) >= 1000 -> ExportResolution.FHD_1080P
+                else -> ExportResolution.HD_720P
+            }
+
+            var working = projectRepo.createProject(
+                name = baseName,
+                aspectRatio = detectedRatio,
+                frameRate = 30,
+                resolution = detectedRes
+            )
+            var lastClipId: String? = null
+            for ((index, uri) in uris.withIndex()) {
+                if (index > 0) takePersistableRead(uri)
+                val probed = if (index == 0) firstProbe else MediaProbe.probe(appContext, uri, null)
+                val clip = MediaProbe.toClip(probed, startPositionMs = -1L)
+                working = TimelineEngine.addClip(working, clip)
+                lastClipId = clip.id
+            }
+            working = projectRepo.saveProject(working)
+            refreshProjects()
+            setActiveProject(working, initialSelectionId = lastClipId)
+            onOpened(working.id)
+        }
+    }
+
+    fun openProject(projectId: String, onOpened: () -> Unit = {}) {
+        viewModelScope.launch {
+            val loaded = projectRepo.loadProject(projectId) ?: return@launch
+            setActiveProject(loaded)
+            onOpened()
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        viewModelScope.launch {
+            projectRepo.deleteProject(projectId)
+            if (_editorState.value.project?.id == projectId) {
+                history = null
+                _editorState.value = EditorUiState()
+            }
+            refreshProjects()
+        }
+    }
+
+    fun duplicateProject(project: CalyProject) {
+        viewModelScope.launch {
+            projectRepo.duplicateProject(project)
+            refreshProjects()
+        }
+    }
+
+    fun importProjectJson(uri: Uri, onImported: (String) -> Unit) {
+        viewModelScope.launch {
+            val imported = projectRepo.importProjectJsonFromUri(uri) ?: return@launch
+            refreshProjects()
+            setActiveProject(imported)
+            onImported(imported.id)
+        }
+    }
+
+    fun exportProjectJson(project: CalyProject, targetUri: Uri) {
+        viewModelScope.launch {
+            projectRepo.exportProjectJsonToUri(project, targetUri)
+        }
+    }
+
+    private fun setActiveProject(project: CalyProject, initialSelectionId: String? = null) {
+        history = TimelineHistory(project)
+        val firstClip = initialSelectionId ?: project.tracks.firstOrNull()?.clips?.firstOrNull()?.id
+        _editorState.value = EditorUiState(
+            project = project,
+            selectedClipId = firstClip,
+            playheadMs = 0L,
+            isPlaying = false,
+            canUndo = false,
+            canRedo = false
+        )
+        preloadProjectAssets(project)
+    }
+
+    private fun preloadProjectAssets(project: CalyProject) {
+        project.tracks.flatMap { it.clips }.forEach { clip ->
+            extractVisualAssetForClip(clip)
+        }
+    }
+
+    private fun extractVisualAssetForClip(clip: Clip) {
+        if (clip.kind == MediaKind.VIDEO) {
+            if (_editorState.value.thumbnailStrips.containsKey(clip.id)) return
+            viewModelScope.launch {
+                val frameCount = ((clip.timelineDurationMs / 3500L).toInt() + 4).coerceIn(6, 20)
+                val strip = thumbnailCache.loadStrip(
+                    uri = clip.mediaUri,
+                    trimStartMs = clip.trimStartMs,
+                    trimEndMs = clip.trimEndMs,
+                    count = frameCount
+                )
+                if (strip.isNotEmpty()) {
+                    _editorState.value = _editorState.value.copy(
+                        thumbnailStrips = _editorState.value.thumbnailStrips + (clip.id to strip)
+                    )
+                }
+            }
+        } else if (clip.kind == MediaKind.IMAGE) {
+            if (_editorState.value.thumbnailStrips.containsKey(clip.id)) return
+            viewModelScope.launch {
+                val thumb = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val uri = Uri.parse(clip.mediaUri)
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        appContext.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, bounds)
+                        }
+                        var sample = 1
+                        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                        while (maxDim / sample > 240) sample *= 2
+                        val decode = BitmapFactory.Options().apply { inSampleSize = sample }
+                        appContext.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, decode)
+                        }
+                    }.getOrNull()
+                }
+                if (thumb != null) {
+                    _editorState.value = _editorState.value.copy(
+                        thumbnailStrips = _editorState.value.thumbnailStrips + (clip.id to listOf(thumb))
+                    )
+                }
+            }
+        } else if (clip.kind == MediaKind.AUDIO) {
+            if (_editorState.value.waveforms.containsKey(clip.id)) return
+            viewModelScope.launch {
+                val buckets = (clip.timelineDurationMs / 750L).toInt().coerceIn(72, 240)
+                val peaks = MediaProbe.extractWaveformPeaks(appContext, clip.mediaUri, buckets)
+                if (peaks.isNotEmpty()) {
+                    _editorState.value = _editorState.value.copy(
+                        waveforms = _editorState.value.waveforms + (clip.id to peaks)
+                    )
+                }
+            }
+        }
+    }
+
+    fun importMediaUris(
+        uris: List<Uri>,
+        forcedKind: MediaKind? = null,
+        asOverlay: Boolean = false
+    ) {
+        if (uris.isEmpty()) return
+        val currentProject = _editorState.value.project ?: return
+        val wasEmpty = currentProject.clipCount == 0
+        val currentPlayhead = _editorState.value.playheadMs
+        viewModelScope.launch {
+            var working = currentProject
+            var firstAddedClip: Clip? = null
+            var lastAddedClip: Clip? = null
+
+            val overlayTrackId = if (asOverlay) {
+                working.tracks.firstOrNull { it.type == TrackType.OVERLAY && !it.isLocked }?.id
+                    ?: run {
+                        working = TimelineEngine.addTrack(working, TrackType.OVERLAY)
+                        working.tracks.last { it.type == TrackType.OVERLAY }.id
+                    }
+            } else {
+                null
+            }
+
+            for ((index, uri) in uris.withIndex()) {
+                takePersistableRead(uri)
+                val probed = MediaProbe.probe(appContext, uri, forcedKind)
+                if (wasEmpty && !asOverlay && index == 0 && probed.kind == MediaKind.VIDEO) {
+                    val autoRatio = AspectRatio.fromDimensions(probed.width, probed.height)
+                    working = TimelineEngine.setAspectRatio(working, autoRatio)
+                }
+                val baseClip = MediaProbe.toClip(
+                    probed = probed,
+                    startPositionMs = if (asOverlay) currentPlayhead else -1L
+                )
+                val clip = if (asOverlay) {
+                    baseClip.copy(
+                        transform = baseClip.transform.copy(scale = 0.58f)
+                    )
+                } else {
+                    baseClip
+                }
+                working = TimelineEngine.addClip(
+                    project = working,
+                    clip = clip,
+                    preferredTrackId = overlayTrackId
+                )
+                val placed = TimelineEngine.findClip(working, clip.id) ?: clip
+                if (firstAddedClip == null) firstAddedClip = placed
+                lastAddedClip = placed
+                extractVisualAssetForClip(placed)
+            }
+            commitProject(working, selectClipId = lastAddedClip?.id)
+            val focusClip = firstAddedClip ?: lastAddedClip
+            if (focusClip != null) {
+                _editorState.value = _editorState.value.copy(
+                    isPlaying = false,
+                    smoothScrollRequest = SmoothScrollRequest(
+                        id = System.nanoTime(),
+                        targetMs = focusClip.startPositionMs
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearSmoothScrollRequest() {
+        _editorState.value = _editorState.value.copy(smoothScrollRequest = null)
+    }
+
+    fun clearSnapGuide() {
+        _editorState.value = _editorState.value.copy(snapGuideMs = null)
+    }
+
+    private fun takePersistableRead(uri: Uri) {
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+    }
+
+    fun addTrack(type: TrackType) {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.addTrack(project, type))
+    }
+
+    fun selectClip(clipId: String?) {
+        val prevClip = _editorState.value.selectedClip
+        val nextClip = _editorState.value.project?.let { TimelineEngine.findClip(it, clipId) }
+        val prevIsAudio = prevClip?.kind == MediaKind.AUDIO
+        val nextIsAudio = nextClip?.kind == MediaKind.AUDIO
+        val keepTab = if (clipId == null || (prevClip != null && nextClip != null && prevIsAudio != nextIsAudio)) {
+            InspectorTab.NONE
+        } else {
+            _editorState.value.inspectorTab
+        }
+        _editorState.value = _editorState.value.copy(
+            selectedClipId = clipId,
+            snapGuideMs = null,
+            inspectorTab = keepTab
+        )
+    }
+
+    fun selectClipAndOpenTransform(clipId: String) {
+        _editorState.value = _editorState.value.copy(
+            selectedClipId = clipId,
+            snapGuideMs = null,
+            inspectorTab = InspectorTab.TRANSFORM
+        )
+    }
+
+    fun detectBeatsForSelectedClip(sensitivity: Float = 1.32f) {
+        val state = _editorState.value
+        val clip = state.selectedClip ?: return
+        viewModelScope.launch {
+            val peaks = _editorState.value.waveforms[clip.id]
+                ?: MediaProbe.extractWaveformPeaks(appContext, clip.mediaUri, 200).also { extracted ->
+                    if (extracted.isNotEmpty()) {
+                        _editorState.value = _editorState.value.copy(
+                            waveforms = _editorState.value.waveforms + (clip.id to extracted)
+                        )
+                    }
+                }
+            if (peaks.size < 4) return@launch
+            val bucketMs = clip.timelineDurationMs.toFloat() / peaks.size.toFloat()
+            val detected = CalyNativeEngine.detectBeatsMs(peaks, bucketMs, sensitivity).toList()
+            updateSelectedClip(commit = true) { c ->
+                c.copy(audioConfig = c.audioConfig.copy(beatMarkersMs = detected))
+            }
+        }
+    }
+
+    fun clearBeatsForSelectedClip() {
+        updateSelectedClip(commit = true) { c ->
+            c.copy(audioConfig = c.audioConfig.copy(beatMarkersMs = emptyList()))
+        }
+    }
+
+    fun setInspectorTab(tab: InspectorTab) {
+        val next = if (_editorState.value.inspectorTab == tab) InspectorTab.NONE else tab
+        _editorState.value = _editorState.value.copy(inspectorTab = next)
+    }
+
+    fun splitAtPlayhead() {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val playhead = state.playheadMs
+        val targetClipId = state.selectedClipId?.takeIf { id ->
+            val c = TimelineEngine.findClip(project, id)
+            c != null && playhead > c.startPositionMs && playhead < c.endPositionMs
+        } ?: project.tracks
+            .asSequence()
+            .filter { !it.isLocked }
+            .flatMap { it.clips.asSequence() }
+            .firstOrNull { playhead > it.startPositionMs && playhead < it.endPositionMs }
+            ?.id ?: return
+
+        val targetTrackIndex = project.tracks.indexOfFirst { t -> t.clips.any { it.id == targetClipId } }
+        val next = TimelineEngine.splitClip(project, targetClipId, playhead)
+        if (next != project) {
+            commitProject(next, selectClipId = targetClipId)
+            if (targetTrackIndex >= 0) {
+                _editorState.value = _editorState.value.copy(
+                    splitEffect = SplitEffectEvent(
+                        id = System.nanoTime(),
+                        trackIndex = targetTrackIndex,
+                        splitTimeMs = playhead
+                    )
+                )
+            }
+            preloadProjectAssets(next)
+        }
+    }
+
+    fun clearSplitEffect() {
+        _editorState.value = _editorState.value.copy(splitEffect = null)
+    }
+
+    fun trimSelectedStart(deltaMs: Long, commit: Boolean) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clipId = state.selectedClipId ?: return
+        val next = TimelineEngine.trimClipStart(project, clipId, deltaMs)
+        if (commit) commitProject(next) else previewProjectEdit(next)
+    }
+
+    fun trimSelectedEnd(deltaMs: Long, commit: Boolean) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clipId = state.selectedClipId ?: return
+        val next = TimelineEngine.trimClipEnd(project, clipId, deltaMs)
+        if (commit) commitProject(next) else previewProjectEdit(next)
+    }
+
+    fun moveClip(clipId: String, targetTrackId: String, desiredStartMs: Long, commit: Boolean) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val snapThresholdMs = (14f / state.pixelsPerSecond * 1000f).toLong().coerceIn(80L, 260L)
+        val result = TimelineEngine.moveClip(
+            project = project,
+            clipId = clipId,
+            targetTrackId = targetTrackId,
+            desiredStartMs = desiredStartMs,
+            playheadMs = state.playheadMs,
+            snapThresholdMs = snapThresholdMs
+        )
+        _editorState.value = _editorState.value.copy(
+            snapGuideMs = if (commit) null else result.snapGuideMs
+        )
+        if (commit) commitProject(result.project) else previewProjectEdit(result.project)
+    }
+
+    fun duplicateSelectedClip() {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clipId = state.selectedClipId ?: return
+        val next = TimelineEngine.duplicateClip(project, clipId)
+        commitProject(next)
+        preloadProjectAssets(next)
+    }
+
+    fun deleteSelectedClip() {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clipId = state.selectedClipId ?: return
+        val trackIndex = project.tracks.indexOfFirst { t -> t.clips.any { it.id == clipId } }
+        val track = project.tracks.getOrNull(trackIndex)
+        val clip = track?.clips?.firstOrNull { it.id == clipId }
+        val next = TimelineEngine.deleteClip(project, clipId)
+        val nextMax = next.totalDurationMs.coerceAtLeast(0L)
+        val needsPullBack = state.playheadMs > nextMax
+        val targetPlayhead = state.playheadMs.coerceAtMost(nextMax)
+        commitProject(next, selectClipId = null)
+        _editorState.value = _editorState.value.copy(
+            inspectorTab = InspectorTab.NONE,
+            playheadMs = targetPlayhead,
+            smoothScrollRequest = if (needsPullBack) {
+                SmoothScrollRequest(id = System.nanoTime(), targetMs = targetPlayhead)
+            } else {
+                _editorState.value.smoothScrollRequest
+            },
+            deleteEffect = if (clip != null && track != null && trackIndex >= 0) {
+                DeleteEffectEvent(
+                    id = System.nanoTime(),
+                    trackIndex = trackIndex,
+                    startPositionMs = clip.startPositionMs,
+                    durationMs = clip.timelineDurationMs,
+                    accentColorArgb = track.accentColorArgb
+                )
+            } else {
+                null
+            }
+        )
+    }
+
+    fun clearDeleteEffect() {
+        _editorState.value = _editorState.value.copy(deleteEffect = null)
+    }
+
+    fun requestConvertVideoToAudio(
+        clipId: String,
+        targetAudioTrackId: String,
+        desiredStartMs: Long
+    ) {
+        val project = _editorState.value.project ?: return
+        val clip = TimelineEngine.findClip(project, clipId) ?: return
+        if (clip.kind != MediaKind.VIDEO) return
+        _editorState.value = _editorState.value.copy(
+            snapGuideMs = null,
+            pendingAudioConversion = PendingAudioConversion(
+                clipId = clip.id,
+                clipName = clip.displayName,
+                targetAudioTrackId = targetAudioTrackId,
+                desiredStartMs = desiredStartMs.coerceAtLeast(0L)
+            )
+        )
+    }
+
+    fun dismissConvertVideoToAudio() {
+        _editorState.value = _editorState.value.copy(pendingAudioConversion = null)
+    }
+
+    fun confirmConvertVideoToAudio(keepOriginalVideoMuted: Boolean) {
+        val pending = _editorState.value.pendingAudioConversion ?: return
+        val project = _editorState.value.project ?: return
+        val sourceTrack = project.tracks.firstOrNull { t -> t.clips.any { it.id == pending.clipId } }
+        val targetIndex = project.tracks.indexOfFirst { it.id == pending.targetAudioTrackId }
+            .takeIf { it >= 0 }
+            ?: project.tracks.indexOfFirst { it.type == TrackType.AUDIO }
+        val targetTrack = project.tracks.getOrNull(targetIndex)
+
+        val (nextProject, audioClip) = TimelineEngine.convertVideoToAudio(
+            project = project,
+            clipId = pending.clipId,
+            targetAudioTrackId = pending.targetAudioTrackId,
+            desiredStartMs = pending.desiredStartMs,
+            keepOriginalVideoMuted = keepOriginalVideoMuted
+        )
+
+        _editorState.value = _editorState.value.copy(pendingAudioConversion = null)
+        if (audioClip != null && targetTrack != null && targetIndex >= 0) {
+            commitProject(nextProject, selectClipId = audioClip.id)
+            _editorState.value = _editorState.value.copy(
+                thumbnailStrips = _editorState.value.thumbnailStrips - audioClip.id,
+                audioMorphEffect = AudioMorphEffectEvent(
+                    id = System.nanoTime(),
+                    trackIndex = targetIndex,
+                    startPositionMs = audioClip.startPositionMs,
+                    durationMs = audioClip.timelineDurationMs,
+                    fromColorArgb = sourceTrack?.accentColorArgb ?: 0xFF7C4DFFL,
+                    toColorArgb = targetTrack.accentColorArgb
+                )
+            )
+            extractVisualAssetForClip(audioClip)
+        }
+    }
+
+    fun clearAudioMorphEffect() {
+        _editorState.value = _editorState.value.copy(audioMorphEffect = null)
+    }
+
+    fun updateSelectedClip(commit: Boolean = true, updater: (Clip) -> Clip) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clipId = state.selectedClipId ?: return
+        val next = TimelineEngine.updateClip(project, clipId, updater)
+        if (commit) commitProject(next) else previewProjectEdit(next)
+    }
+
+    fun toggleTrackMute(trackId: String) {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.toggleTrackMute(project, trackId))
+    }
+
+    fun toggleTrackLock(trackId: String) {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.toggleTrackLock(project, trackId))
+    }
+
+    fun toggleTrackVisibility(trackId: String) {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.toggleTrackVisibility(project, trackId))
+    }
+
+    fun toggleRippleMode() {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.toggleRippleMode(project))
+    }
+
+    fun toggleSnapping() {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.toggleSnapping(project))
+    }
+
+    fun setAspectRatio(aspectRatio: AspectRatio) {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.setAspectRatio(project, aspectRatio))
+    }
+
+    fun updateExportSettings(settings: ExportSettings) {
+        val project = _editorState.value.project ?: return
+        commitProject(TimelineEngine.setExportSettings(project, settings))
+    }
+
+    fun setZoom(pixelsPerSecond: Float) {
+        _editorState.value = _editorState.value.copy(
+            pixelsPerSecond = pixelsPerSecond.coerceIn(24f, 220f)
+        )
+    }
+
+    fun seekTo(positionMs: Long) {
+        val maxDuration = (_editorState.value.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
+        _editorState.value = _editorState.value.copy(
+            playheadMs = positionMs.coerceIn(0L, maxDuration)
+        )
+    }
+
+    fun stepFrame(direction: Int) {
+        val fps = (_editorState.value.project?.frameRate ?: 30).coerceAtLeast(24)
+        val frameMs = (1000L / fps).coerceAtLeast(16L)
+        seekTo(_editorState.value.playheadMs + direction * frameMs)
+    }
+
+    fun setPlaying(playing: Boolean) {
+        _editorState.value = _editorState.value.copy(isPlaying = playing)
+    }
+
+    fun setShowExportSheet(show: Boolean) {
+        if (!show && exportState.value !is ExportUiState.Exporting) {
+            ExportStateBus.reset()
+        }
+        _editorState.value = _editorState.value.copy(showExportSheet = show)
+    }
+
+    fun startHardwareExport() {
+        val project = _editorState.value.project ?: return
+        setPlaying(false)
+        CalyExportService.start(appContext, project)
+    }
+
+    fun cancelHardwareExport() {
+        CalyExportService.cancel(appContext)
+    }
+
+    fun undo() {
+        val hist = history ?: return
+        if (!hist.canUndo) return
+        val prev = hist.undo()
+        applyHistoryState(prev)
+    }
+
+    fun redo() {
+        val hist = history ?: return
+        if (!hist.canRedo) return
+        val next = hist.redo()
+        applyHistoryState(next)
+    }
+
+    private fun commitProject(next: CalyProject, selectClipId: String? = _editorState.value.selectedClipId) {
+        val hist = history ?: TimelineHistory(next).also { history = it }
+        val committed = hist.commit(next)
+        val clampedPlayhead = _editorState.value.playheadMs.coerceIn(0L, committed.totalDurationMs.coerceAtLeast(0L))
+        _editorState.value = _editorState.value.copy(
+            project = committed,
+            playheadMs = clampedPlayhead,
+            selectedClipId = selectClipId?.takeIf { TimelineEngine.findClip(committed, it) != null },
+            canUndo = hist.canUndo,
+            canRedo = hist.canRedo
+        )
+        viewModelScope.launch {
+            projectRepo.saveProject(committed)
+            refreshProjects()
+        }
+    }
+
+    private fun previewProjectEdit(next: CalyProject) {
+        val hist = history ?: return
+        hist.replaceCurrent(next)
+        val clampedPlayhead = _editorState.value.playheadMs.coerceIn(0L, next.totalDurationMs.coerceAtLeast(0L))
+        _editorState.value = _editorState.value.copy(
+            project = next,
+            playheadMs = clampedPlayhead
+        )
+    }
+
+    private fun applyHistoryState(project: CalyProject) {
+        val hist = history ?: return
+        val clampedPlayhead = _editorState.value.playheadMs.coerceIn(0L, project.totalDurationMs.coerceAtLeast(0L))
+        _editorState.value = _editorState.value.copy(
+            project = project,
+            playheadMs = clampedPlayhead,
+            selectedClipId = _editorState.value.selectedClipId?.takeIf {
+                TimelineEngine.findClip(project, it) != null
+            },
+            canUndo = hist.canUndo,
+            canRedo = hist.canRedo
+        )
+        viewModelScope.launch {
+            projectRepo.saveProject(project)
+            refreshProjects()
+        }
+    }
+
+    override fun onCleared() {
+        runCatching { previewPlayer.release() }
+        runCatching { overlayPlayer.release() }
+        runCatching { audioTrackPlayer.release() }
+        thumbnailCache.clear()
+        super.onCleared()
+    }
+}
