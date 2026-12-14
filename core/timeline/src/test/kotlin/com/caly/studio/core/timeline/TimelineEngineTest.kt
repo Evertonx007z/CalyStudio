@@ -193,4 +193,37 @@ class TimelineEngineTest {
             0.02f
         )
     }
+
+    @Test
+    fun imageClipCanBeStretchedArbitrarilyInBothDirections() {
+        var project = sampleProject()
+        val img = Clip(
+            id = "img1",
+            mediaUri = "content://media/logo.png",
+            displayName = "logo.png",
+            kind = MediaKind.IMAGE,
+            startPositionMs = 2_000L,
+            sourceDurationMs = 5_000L,
+            trimStartMs = 0L,
+            trimEndMs = 5_000L
+        )
+        project = TimelineEngine.addClip(project, img, preferredTrackId = "o1")
+        project = TimelineEngine.upsertKeyframes(
+            project = project,
+            clipId = "img1",
+            localTimeMs = 1_000L,
+            values = mapOf(AnimatableProperty.SCALE to 1.4f)
+        )
+
+        project = TimelineEngine.trimClipEnd(project, "img1", 20_000L)
+        val stretchedRight = TimelineEngine.findClip(project, "img1")!!
+        assertEquals(25_000L, stretchedRight.timelineDurationMs)
+        assertTrue(stretchedRight.sourceDurationMs >= 25_000L)
+
+        project = TimelineEngine.trimClipStart(project, "img1", -1_500L)
+        val stretchedBoth = TimelineEngine.findClip(project, "img1")!!
+        assertEquals(500L, stretchedBoth.startPositionMs)
+        assertEquals(26_500L, stretchedBoth.timelineDurationMs)
+        assertEquals(listOf(2_500L), stretchedBoth.allKeyframeTimestampsMs())
+    }
 }

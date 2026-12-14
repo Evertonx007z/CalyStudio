@@ -26,6 +26,7 @@ data class MoveClipResult(
 
 object TimelineEngine {
     private const val MIN_CLIP_TIMELINE_MS = 150L
+    private const val MAX_IMAGE_DURATION_MS = 3_600_000L
 
     private val trackAccents = listOf(
         0xFF7C4DFFL,
@@ -165,7 +166,11 @@ object TimelineEngine {
         val clip = track.clips.first { it.id == clipId }
 
         val maxAdvanceTimeline = clip.timelineDurationMs - MIN_CLIP_TIMELINE_MS
-        val maxRetreatBySource = (clip.trimStartMs / clip.speed).toLong()
+        val maxRetreatBySource = if (clip.kind == MediaKind.IMAGE) {
+            (MAX_IMAGE_DURATION_MS - clip.timelineDurationMs).coerceAtLeast(0L)
+        } else {
+            (clip.trimStartMs / clip.speed).toLong()
+        }
         val maxRetreatByTimeline = clip.startPositionMs
         val previousClipEnd = track.clips
             .filter { it.id != clipId && it.endPositionMs <= clip.startPositionMs }
@@ -177,9 +182,28 @@ object TimelineEngine {
         if (clampedDelta == 0L) return project
 
         val sourceDelta = (clampedDelta * clip.speed).toLong()
-        val newTrimStart = (clip.trimStartMs + sourceDelta).coerceIn(0L, clip.trimEndMs - 50L)
         val newStart = (clip.startPositionMs + clampedDelta).coerceAtLeast(0L)
-        val updatedClip = clip.copy(startPositionMs = newStart, trimStartMs = newTrimStart)
+        val updatedClip = if (clip.kind == MediaKind.IMAGE) {
+            val newDur = (clip.timelineDurationMs - clampedDelta).coerceIn(MIN_CLIP_TIMELINE_MS, MAX_IMAGE_DURATION_MS)
+            val newTrimEnd = (clip.trimStartMs + (newDur * clip.speed).toLong()).coerceAtLeast(clip.trimStartMs + 50L)
+            val shiftedKfs = shiftKeyframesForStartTrim(clip.keyframes, clampedDelta, newDur)
+            clip.copy(
+                startPositionMs = newStart,
+                trimStartMs = 0L,
+                trimEndMs = newTrimEnd,
+                sourceDurationMs = maxOf(clip.sourceDurationMs, newTrimEnd),
+                keyframes = shiftedKfs
+            )
+        } else {
+            val newTrimStart = (clip.trimStartMs + sourceDelta).coerceIn(0L, clip.trimEndMs - 50L)
+            val newDur = ((clip.trimEndMs - newTrimStart) / clip.speed).toLong().coerceAtLeast(MIN_CLIP_TIMELINE_MS)
+            val shiftedKfs = shiftKeyframesForStartTrim(clip.keyframes, clampedDelta, newDur)
+            clip.copy(
+                startPositionMs = newStart,
+                trimStartMs = newTrimStart,
+                keyframes = shiftedKfs
+            )
+        }
 
         val updatedTracks = project.tracks.map { t ->
             if (t.id == track.id) {
@@ -203,7 +227,11 @@ object TimelineEngine {
         val clip = track.clips.first { it.id == clipId }
 
         val maxShrink = -(clip.timelineDurationMs - MIN_CLIP_TIMELINE_MS)
-        val remainingSourceTimeline = ((clip.sourceDurationMs - clip.trimEndMs) / clip.speed).toLong()
+        val remainingSourceTimeline = if (clip.kind == MediaKind.IMAGE) {
+            (MAX_IMAGE_DURATION_MS - clip.timelineDurationMs).coerceAtLeast(0L)
+        } else {
+            ((clip.sourceDurationMs - clip.trimEndMs) / clip.speed).toLong()
+        }
         val nextClipStart = track.clips
             .filter { it.id != clipId && it.startPositionMs >= clip.endPositionMs }
             .minOfOrNull { it.startPositionMs }
@@ -218,9 +246,19 @@ object TimelineEngine {
         if (clampedDelta == 0L) return project
 
         val sourceDelta = (clampedDelta * clip.speed).toLong()
+        val maxSourceEnd = if (clip.kind == MediaKind.IMAGE) {
+            maxOf(clip.sourceDurationMs, clip.trimStartMs + (MAX_IMAGE_DURATION_MS * clip.speed).toLong())
+        } else {
+            clip.sourceDurationMs
+        }
         val newTrimEnd = (clip.trimEndMs + sourceDelta)
-            .coerceIn(clip.trimStartMs + 50L, clip.sourceDurationMs)
-        val updatedClip = clip.copy(trimEndMs = newTrimEnd)
+            .coerceIn(clip.trimStartMs + 50L, maxSourceEnd)
+        val newSourceDur = if (clip.kind == MediaKind.IMAGE) {
+            maxOf(clip.sourceDurationMs, newTrimEnd)
+        } else {
+            clip.sourceDurationMs
+        }
+        val updatedClip = clip.copy(trimEndMs = newTrimEnd, sourceDurationMs = newSourceDur)
         val actualEndDelta = updatedClip.endPositionMs - clip.endPositionMs
 
         val updatedTracks = project.tracks.map { t ->
@@ -782,5 +820,20 @@ object TimelineEngine {
             }
         }
         return SnapResult(bestStart.coerceAtLeast(0L), bestGuide)
+    }
+
+    private fun shiftKeyframesForStartTrim(
+        tracks: List<KeyframeTrack>,
+        deltaStartMs: Long,
+        newDurationMs: Long
+    ): List<KeyframeTrack> {
+        if (tracks.isEmpty() || deltaStartMs == 0L) return tracks
+        return tracks.mapNotNull { track ->
+            val shifted = track.keyframes.mapNotNull { kf ->
+                val t = kf.timeOffsetMs - deltaStartMs
+                if (t in 0L..newDurationMs) kf.copy(timeOffsetMs = t) else null
+            }.sortedBy { it.timeOffsetMs }
+            if (shifted.isEmpty()) null else track.copy(keyframes = shifted)
+        }
     }
 }
