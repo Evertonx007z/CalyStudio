@@ -1,6 +1,7 @@
 package com.caly.studio.engine.media
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
@@ -30,53 +31,85 @@ object CalyCompositionBuilder {
         val targetShortEdge = project.exportSettings.resolution.shortEdgePx
         val sequences = mutableListOf<EditedMediaItemSequence>()
 
-        val videoItems = videoTrack.clips.sortedBy { it.startPositionMs }.map { clip ->
+        val sortedVideoClips = videoTrack.clips.sortedBy { it.startPositionMs }
+        val videoTrackHasAudio = !videoTrack.isMuted && sortedVideoClips.any {
+            !it.isMuted && it.volume > 0.01f && it.kind != MediaKind.IMAGE
+        }
+        val videoItems = sortedVideoClips.map { clip ->
             buildEditedMediaItem(
                 clip = clip,
-                trackMuted = videoTrack.isMuted,
+                sequenceHasAudio = videoTrackHasAudio,
+                clipAudioMuted = videoTrack.isMuted || clip.isMuted || clip.volume <= 0.01f,
                 project = project,
                 targetShortEdge = targetShortEdge,
                 includeVideo = true
             )
         }
         if (videoItems.isEmpty()) return null
-        sequences += EditedMediaItemSequence.Builder(videoItems).build()
+        val videoSeqTypes = if (videoTrackHasAudio) {
+            setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+        } else {
+            setOf(C.TRACK_TYPE_VIDEO)
+        }
+        sequences += EditedMediaItemSequence.Builder(videoSeqTypes)
+            .addItems(videoItems)
+            .build()
 
         project.tracks
             .filter { it.type == TrackType.AUDIO && !it.isMuted && it.clips.isNotEmpty() }
             .forEach { audioTrack ->
-                val audioItems = audioTrack.clips.sortedBy { it.startPositionMs }.map { clip ->
+                val activeAudioClips = audioTrack.clips
+                    .sortedBy { it.startPositionMs }
+                    .filter { !it.isMuted && it.volume > 0.01f }
+                val audioItems = activeAudioClips.map { clip ->
                     buildEditedMediaItem(
                         clip = clip,
-                        trackMuted = false,
+                        sequenceHasAudio = true,
+                        clipAudioMuted = false,
                         project = project,
                         targetShortEdge = targetShortEdge,
                         includeVideo = false
                     )
                 }
                 if (audioItems.isNotEmpty()) {
-                    sequences += EditedMediaItemSequence.Builder(audioItems).build()
+                    sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                        .addItems(audioItems)
+                        .build()
                 }
             }
 
-        return Composition.Builder(sequences)
-            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-            .build()
+        val hasAnyGlEffects = sortedVideoClips.any { clip ->
+            val (outW, outH) = project.aspectRatio.resolveDimensions(targetShortEdge)
+            clip.kind == MediaKind.IMAGE ||
+                clip.width != outW ||
+                clip.height != outH ||
+                !clip.transform.isIdentity ||
+                !clip.colorGrade.isNeutral ||
+                abs(clip.speed - 1f) > 0.01f
+        }
+
+        val compositionBuilder = Composition.Builder(sequences)
+        if (hasAnyGlEffects) {
+            compositionBuilder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+        }
+        return compositionBuilder.build()
     }
 
     private fun buildEditedMediaItem(
         clip: Clip,
-        trackMuted: Boolean,
+        sequenceHasAudio: Boolean,
+        clipAudioMuted: Boolean,
         project: CalyProject,
         targetShortEdge: Int,
         includeVideo: Boolean
     ): EditedMediaItem {
         val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.mediaUri))
-        if (clip.kind != MediaKind.IMAGE) {
+        val isTrimmed = clip.trimStartMs > 0L || clip.trimEndMs < clip.sourceDurationMs - 50L
+        if (clip.kind != MediaKind.IMAGE && isTrimmed) {
             mediaItemBuilder.setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(clip.trimStartMs)
-                    .setEndPositionMs(clip.trimEndMs)
+                    .setStartPositionMs(clip.trimStartMs.coerceAtLeast(0L))
+                    .setEndPositionMs(clip.trimEndMs.coerceAtLeast(clip.trimStartMs + 100L))
                     .build()
             )
         }
@@ -95,8 +128,8 @@ object CalyCompositionBuilder {
             }
         }
 
-        val audioMuted = trackMuted || clip.isMuted || clip.volume <= 0.01f
-        if (!audioMuted) {
+        if (sequenceHasAudio) {
+            val effectiveGain = if (clipAudioMuted) 0f else clip.volume
             val pitch = clip.audioConfig.pitchFactor
             if (abs(clip.speed - 1f) > 0.01f || abs(pitch - 1f) > 0.01f) {
                 val sonic = SonicAudioProcessor().apply {
@@ -106,9 +139,9 @@ object CalyCompositionBuilder {
                 audioProcessors += sonic
             }
             val cfg = clip.audioConfig
-            if (cfg.hasDspActive || cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L || abs(clip.volume - 1f) > 0.01f) {
+            if (clipAudioMuted || cfg.hasDspActive || cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L || abs(effectiveGain - 1f) > 0.01f) {
                 val dsp = CalyAudioDspProcessor(
-                    applyFadeEnvelope = true,
+                    applyFadeEnvelope = !clipAudioMuted,
                     clipDurationMs = clip.timelineDurationMs
                 ).apply {
                     updateParameters(
@@ -116,7 +149,7 @@ object CalyCompositionBuilder {
                         midDb = cfg.midDb,
                         trebleDb = cfg.trebleDb,
                         pan = cfg.pan,
-                        gain = clip.volume,
+                        gain = effectiveGain,
                         fadeInMs = cfg.fadeInMs,
                         fadeOutMs = cfg.fadeOutMs,
                         fadeCurve = cfg.fadeCurve
@@ -128,7 +161,7 @@ object CalyCompositionBuilder {
 
         val builder = EditedMediaItem.Builder(mediaItemBuilder.build())
             .setEffects(Effects(audioProcessors, videoEffects))
-            .setRemoveAudio(audioMuted)
+            .setRemoveAudio(!sequenceHasAudio)
             .setRemoveVideo(!includeVideo)
 
         if (clip.kind == MediaKind.IMAGE) {

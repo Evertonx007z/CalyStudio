@@ -20,15 +20,18 @@ object CalyEffectFactory {
         val effects = mutableListOf<Effect>()
         if (includePresentation) {
             val (outWidth, outHeight) = aspectRatio.resolveDimensions(targetShortEdgePx)
-            val layoutMode = when (clip.transform.scaleMode) {
-                VideoScaleMode.FIT -> Presentation.LAYOUT_SCALE_TO_FIT
-                VideoScaleMode.FILL -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            val alreadyMatches = clip.width == outWidth && clip.height == outHeight
+            if (!alreadyMatches || !clip.transform.isIdentity || !clip.colorGrade.isNeutral) {
+                val layoutMode = when (clip.transform.scaleMode) {
+                    VideoScaleMode.FIT -> Presentation.LAYOUT_SCALE_TO_FIT
+                    VideoScaleMode.FILL -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                }
+                effects += Presentation.createForWidthAndHeight(
+                    outWidth,
+                    outHeight,
+                    layoutMode
+                )
             }
-            effects += Presentation.createForWidthAndHeight(
-                outWidth,
-                outHeight,
-                layoutMode
-            )
         }
         if (!clip.transform.isIdentity) {
             val t = clip.transform

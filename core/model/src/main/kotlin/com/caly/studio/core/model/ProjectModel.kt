@@ -20,14 +20,14 @@ enum class AspectRatio(
     val ratio: Float get() = widthRatio.toFloat() / heightRatio.toFloat()
 
     fun resolveDimensions(shortEdgePx: Int): Pair<Int, Int> {
-        val alignedShort = (shortEdgePx / 16) * 16
+        val alignedShort = (shortEdgePx / 2) * 2
         return if (widthRatio <= heightRatio) {
             val w = alignedShort
-            val h = ((alignedShort.toFloat() * heightRatio / widthRatio).toInt() / 16) * 16
+            val h = ((alignedShort.toFloat() * heightRatio / widthRatio).toInt() / 2) * 2
             w to h
         } else {
             val h = alignedShort
-            val w = ((alignedShort.toFloat() * widthRatio / heightRatio).toInt() / 16) * 16
+            val w = ((alignedShort.toFloat() * widthRatio / heightRatio).toInt() / 2) * 2
             w to h
         }
     }

@@ -35,9 +35,9 @@ class CalyAudioDspProcessor(
     private var channelCount = 2
     private var processedFrames: Long = 0L
 
-    private val lowBiquads = Array(2) { BiquadState() }
-    private val midBiquads = Array(2) { BiquadState() }
-    private val highBiquads = Array(2) { BiquadState() }
+    private var lowBiquads = Array(2) { BiquadState() }
+    private var midBiquads = Array(2) { BiquadState() }
+    private var highBiquads = Array(2) { BiquadState() }
 
     private var lowCoeffs = BiquadCoeffs.IDENTITY
     private var midCoeffs = BiquadCoeffs.IDENTITY
@@ -72,7 +72,12 @@ class CalyAudioDspProcessor(
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
-        channelCount = inputAudioFormat.channelCount.coerceIn(1, 2)
+        channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        if (lowBiquads.size < channelCount) {
+            lowBiquads = Array(channelCount) { BiquadState() }
+            midBiquads = Array(channelCount) { BiquadState() }
+            highBiquads = Array(channelCount) { BiquadState() }
+        }
         coeffsDirty = true
         return inputAudioFormat
     }
@@ -110,9 +115,13 @@ class CalyAudioDspProcessor(
             coeffsDirty = false
         }
 
-        val out = replaceOutputBuffer(remaining)
         val frameSize = 2 * channelCount
         val frameCount = remaining / frameSize
+        if (frameCount <= 0) {
+            inputBuffer.position(inputBuffer.limit())
+            return
+        }
+        val out = replaceOutputBuffer(frameCount * frameSize)
         val currentGain = gain
         val currentPan = pan
         val leftPanGain = if (currentPan > 0f) 1f - currentPan else 1f
@@ -153,6 +162,7 @@ class CalyAudioDspProcessor(
             }
         }
 
+        inputBuffer.position(inputBuffer.limit())
         processedFrames += frameCount
         out.flip()
     }
