@@ -1145,75 +1145,6 @@ private fun TimelineClipBlock(
             }
         }
 
-        if (clip.hasAnyKeyframes) {
-            val kfTimes = remember(clip.keyframes) { clip.allKeyframeTimestampsMs() }
-            val localPlayheadMs = playheadMs - clip.startPositionMs
-            val durMs = clip.timelineDurationMs.coerceAtLeast(1L).toFloat()
-            val primaryColor = MaterialTheme.colorScheme.primary
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val trackY = size.height - 11.dp.toPx()
-                val padX = if (isSelected) 20.dp.toPx() else 8.dp.toPx()
-                val usableW = (size.width - padX * 2f).coerceAtLeast(4f)
-                fun xForMs(ms: Long): Float =
-                    padX + ((ms.toFloat() / durMs).coerceIn(0f, 1f) * usableW)
-
-                if (kfTimes.size >= 2) {
-                    val startX = xForMs(kfTimes.first())
-                    val endX = xForMs(kfTimes.last())
-                    drawLine(
-                        color = Color.Black.copy(alpha = 0.50f),
-                        start = Offset(startX, trackY),
-                        end = Offset(endX, trackY),
-                        strokeWidth = 4.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color(0xFF00E5FF).copy(alpha = 0.80f),
-                        start = Offset(startX, trackY),
-                        end = Offset(endX, trackY),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-
-                kfTimes.forEach { kfMs ->
-                    val kx = xForMs(kfMs)
-                    val isUnderPlayhead = abs(localPlayheadMs - kfMs) <= 55L
-                    val r = if (isUnderPlayhead) 6.dp.toPx() else 4.8.dp.toPx()
-                    if (isUnderPlayhead) {
-                        drawCircle(
-                            color = Color(0xFF00E5FF).copy(alpha = 0.35f),
-                            radius = 10.dp.toPx(),
-                            center = Offset(kx, trackY)
-                        )
-                    }
-                    val diamond = Path().apply {
-                        moveTo(kx, trackY - r)
-                        lineTo(kx + r, trackY)
-                        lineTo(kx, trackY + r)
-                        lineTo(kx - r, trackY)
-                        close()
-                    }
-                    drawPath(
-                        path = diamond,
-                        color = Color.Black.copy(alpha = 0.72f),
-                        style = Stroke(width = 2.2.dp.toPx())
-                    )
-                    drawPath(
-                        path = diamond,
-                        color = if (isUnderPlayhead) Color(0xFF00E5FF) else Color.White
-                    )
-                    if (!isUnderPlayhead) {
-                        drawPath(
-                            path = diamond,
-                            color = primaryColor.copy(alpha = 0.85f),
-                            style = Stroke(width = 1.2.dp.toPx())
-                        )
-                    }
-                }
-            }
-        }
-
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1327,6 +1258,74 @@ private fun TimelineClipBlock(
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.onPrimary)
                 )
+            }
+        }
+
+        if (clip.hasAnyKeyframes) {
+            val kfTimes = remember(clip.keyframes) { clip.allKeyframeTimestampsMs() }
+            val localPlayheadMs = playheadMs - clip.startPositionMs
+            val primaryColor = MaterialTheme.colorScheme.primary
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val trackY = size.height - 11.dp.toPx()
+                val edgeMargin = 4.dp.toPx()
+                val maxX = (size.width - edgeMargin).coerceAtLeast(edgeMargin)
+                fun xForMs(ms: Long): Float =
+                    ((ms / 1000f) * pixelsPerSecond).coerceIn(edgeMargin, maxX)
+
+                if (kfTimes.size >= 2) {
+                    val startX = xForMs(kfTimes.first())
+                    val endX = xForMs(kfTimes.last())
+                    drawLine(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        start = Offset(startX, trackY),
+                        end = Offset(endX, trackY),
+                        strokeWidth = 4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color(0xFF00E5FF).copy(alpha = 0.85f),
+                        start = Offset(startX, trackY),
+                        end = Offset(endX, trackY),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                kfTimes.forEach { kfMs ->
+                    val kx = xForMs(kfMs)
+                    val isUnderPlayhead = abs(localPlayheadMs - kfMs) <= 55L
+                    val r = if (isUnderPlayhead) 6.dp.toPx() else 4.8.dp.toPx()
+                    if (isUnderPlayhead) {
+                        drawCircle(
+                            color = Color(0xFF00E5FF).copy(alpha = 0.38f),
+                            radius = 10.dp.toPx(),
+                            center = Offset(kx, trackY)
+                        )
+                    }
+                    val diamond = Path().apply {
+                        moveTo(kx, trackY - r)
+                        lineTo(kx + r, trackY)
+                        lineTo(kx, trackY + r)
+                        lineTo(kx - r, trackY)
+                        close()
+                    }
+                    drawPath(
+                        path = diamond,
+                        color = Color.Black.copy(alpha = 0.78f),
+                        style = Stroke(width = 2.2.dp.toPx())
+                    )
+                    drawPath(
+                        path = diamond,
+                        color = if (isUnderPlayhead) Color(0xFF00E5FF) else Color.White
+                    )
+                    if (!isUnderPlayhead) {
+                        drawPath(
+                            path = diamond,
+                            color = primaryColor.copy(alpha = 0.85f),
+                            style = Stroke(width = 1.2.dp.toPx())
+                        )
+                    }
+                }
             }
         }
     }
