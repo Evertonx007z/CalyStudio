@@ -33,6 +33,7 @@
     <string name="editor_add_track">Track</string>
     <string name="editor_split">Split</string>
     <string name="editor_speed_tab">Speed</string>
+    <string name="editor_keyframes_tab">Keyframes</string>
     <string name="editor_color">Color</string>
     <string name="editor_transform">Transform</string>
     <string name="editor_audio_tab">Audio</string>

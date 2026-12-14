@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
@@ -161,7 +162,9 @@ import com.caly.studio.R
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.LocalStudioPreferences
 import com.caly.studio.core.designsystem.MorphingTogglePill
+import com.caly.studio.core.model.AnimatableProperty
 import com.caly.studio.core.model.AspectRatio
+import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ExportSettings
@@ -211,6 +214,11 @@ fun EditorScreen(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit,
+    onToggleKeyframe: (Set<AnimatableProperty>?) -> Unit,
+    onUpdateKeyframeEasing: (BezierEasing, Set<AnimatableProperty>?, Boolean) -> Unit,
+    onClearKeyframes: (Set<AnimatableProperty>?) -> Unit,
+    onJumpPrevKeyframe: (Set<AnimatableProperty>?) -> Unit,
+    onJumpNextKeyframe: (Set<AnimatableProperty>?) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackLock: (String) -> Unit,
     onToggleTrackVisibility: (String) -> Unit,
@@ -353,11 +361,20 @@ fun EditorScreen(
         exoPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 4f))
     }
 
-    LaunchedEffect(playerAttached, activeBaseClip?.volume, activeBaseClip?.isMuted, project.tracks) {
+    LaunchedEffect(
+        playerAttached,
+        activeBaseClip?.volume,
+        activeBaseClip?.isMuted,
+        activeBaseClip?.keyframes,
+        uiState.playheadMs,
+        project.tracks
+    ) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeBaseClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-        exoPlayer.volume = if (clip.isMuted || parentMuted) 0f else clip.volume.coerceIn(0f, 1f)
+        val localMs = (uiState.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val evalVol = clip.evaluateVolumeAt(localMs)
+        exoPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
     }
 
     LaunchedEffect(
@@ -399,11 +416,20 @@ fun EditorScreen(
         overlayPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 4f))
     }
 
-    LaunchedEffect(playerAttached, activeOverlayClip?.volume, activeOverlayClip?.isMuted, project.tracks) {
+    LaunchedEffect(
+        playerAttached,
+        activeOverlayClip?.volume,
+        activeOverlayClip?.isMuted,
+        activeOverlayClip?.keyframes,
+        uiState.playheadMs,
+        project.tracks
+    ) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeOverlayClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-        overlayPlayer.volume = if (clip.isMuted || parentMuted) 0f else clip.volume.coerceIn(0f, 1f)
+        val localMs = (uiState.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val evalVol = clip.evaluateVolumeAt(localMs)
+        overlayPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
     }
 
     LaunchedEffect(
@@ -452,6 +478,8 @@ fun EditorScreen(
         activeAudioClip?.volume,
         activeAudioClip?.isMuted,
         activeAudioClip?.audioConfig,
+        activeAudioClip?.keyframes,
+        uiState.playheadMs,
         project.tracks
     ) {
         if (!playerAttached) return@LaunchedEffect
@@ -459,14 +487,15 @@ fun EditorScreen(
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
         val cfg = clip.audioConfig
         val muted = clip.isMuted || parentMuted
+        val localMs = (uiState.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val evalVol = clip.evaluateVolumeAt(localMs)
         liveAudioDsp.updateParameters(
             bassDb = cfg.bassDb,
             midDb = cfg.midDb,
             trebleDb = cfg.trebleDb,
             pan = cfg.pan,
-            gain = if (muted) 0f else clip.volume
+            gain = if (muted) 0f else evalVol
         )
-        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val fadeEnv = cfg.evaluateFadeEnvelope(localMs, clip.timelineDurationMs)
         audioPlayer.volume = if (muted) 0f else fadeEnv
     }
@@ -502,9 +531,20 @@ fun EditorScreen(
                     val oClip = latestActiveOverlayClip
                     val aClip = latestActiveAudioClip
 
+                    if (clip != null && clip.hasVolumeKeyframes) {
+                        val localBaseMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+                        val baseParentMuted = latestProject.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
+                        player.volume = if (clip.isMuted || baseParentMuted) 0f else clip.evaluateVolumeAt(localBaseMs).coerceIn(0f, 1f)
+                    }
+
                     if (oClip != null && oClip.kind != MediaKind.IMAGE) {
                         if (!overlayPlayer.playWhenReady) {
                             overlayPlayer.playWhenReady = true
+                        }
+                        if (oClip.hasVolumeKeyframes) {
+                            val localOvMs = (latestPlayheadMs - oClip.startPositionMs).coerceIn(0L, oClip.timelineDurationMs)
+                            val ovParentMuted = latestProject.tracks.firstOrNull { t -> t.clips.any { it.id == oClip.id } }?.isMuted ?: false
+                            overlayPlayer.volume = if (oClip.isMuted || ovParentMuted) 0f else oClip.evaluateVolumeAt(localOvMs).coerceIn(0f, 1f)
                         }
                         if (clip != null && overlayPlayer.playbackState == Player.STATE_READY) {
                             val expectedOvPos = ((latestPlayheadMs - oClip.startPositionMs) * oClip.speed)
@@ -525,6 +565,17 @@ fun EditorScreen(
                         val localAudioMs = (latestPlayheadMs - aClip.startPositionMs).coerceIn(0L, aClip.timelineDurationMs)
                         val parentMuted = latestProject.tracks.firstOrNull { t -> t.clips.any { it.id == aClip.id } }?.isMuted ?: false
                         val fadeGain = aClip.audioConfig.evaluateFadeEnvelope(localAudioMs, aClip.timelineDurationMs)
+                        if (aClip.hasVolumeKeyframes) {
+                            val cfg = aClip.audioConfig
+                            val evalGain = if (aClip.isMuted || parentMuted) 0f else aClip.evaluateVolumeAt(localAudioMs)
+                            liveAudioDsp.updateParameters(
+                                bassDb = cfg.bassDb,
+                                midDb = cfg.midDb,
+                                trebleDb = cfg.trebleDb,
+                                pan = cfg.pan,
+                                gain = evalGain
+                            )
+                        }
                         audioPlayer.volume = if (aClip.isMuted || parentMuted) 0f else fadeGain
                         if (clip != null && audioPlayer.playbackState == Player.STATE_READY) {
                             val expectedAudioPos = ((latestPlayheadMs - aClip.startPositionMs) * aClip.speed)
@@ -639,11 +690,12 @@ fun EditorScreen(
                             exoPlayer = if (playerAttached) exoPlayer else null,
                             overlayPlayer = if (playerAttached) overlayPlayer else null,
                             project = project,
+                            playheadMs = uiState.playheadMs,
                             baseClip = activeBaseClip,
                             overlayClip = activeOverlayClip,
                             manipulatedClip = manipClip,
                             showSafeGuides = prefs.showSafeGuides,
-                            showTransformHandles = uiState.inspectorTab == InspectorTab.TRANSFORM && manipClip != null,
+                            showTransformHandles = (uiState.inspectorTab == InspectorTab.TRANSFORM || uiState.inspectorTab == InspectorTab.KEYFRAMES) && manipClip != null,
                             snapEnabled = project.snappingEnabled,
                             isPortraitWideAdaptive = false,
                             onTapClipToAdjust = { clipId ->
@@ -666,9 +718,15 @@ fun EditorScreen(
                             } else {
                                 uiState.inspectorTab
                             },
+                            playheadMs = uiState.playheadMs,
                             onUpdateClip = onUpdateClip,
                             onDetectBeats = onDetectBeats,
                             onClearBeats = onClearBeats,
+                            onToggleKeyframe = onToggleKeyframe,
+                            onUpdateEasing = onUpdateKeyframeEasing,
+                            onClearKeyframes = onClearKeyframes,
+                            onJumpPrevKeyframe = onJumpPrevKeyframe,
+                            onJumpNextKeyframe = onJumpNextKeyframe,
                             onClose = { onSetInspectorTab(InspectorTab.NONE) },
                             modifier = Modifier
                                 .weight(1f)
@@ -694,11 +752,12 @@ fun EditorScreen(
                         exoPlayer = if (playerAttached) exoPlayer else null,
                         overlayPlayer = if (playerAttached) overlayPlayer else null,
                         project = project,
+                        playheadMs = uiState.playheadMs,
                         baseClip = activeBaseClip,
                         overlayClip = activeOverlayClip,
                         manipulatedClip = manipClip,
                         showSafeGuides = prefs.showSafeGuides,
-                        showTransformHandles = uiState.inspectorTab == InspectorTab.TRANSFORM && manipClip != null,
+                        showTransformHandles = (uiState.inspectorTab == InspectorTab.TRANSFORM || uiState.inspectorTab == InspectorTab.KEYFRAMES) && manipClip != null,
                         snapEnabled = project.snappingEnabled,
                         isPortraitWideAdaptive = isWideProject,
                         onTapClipToAdjust = { clipId ->
@@ -718,10 +777,21 @@ fun EditorScreen(
                     playheadMs = uiState.playheadMs,
                     totalDurationMs = project.totalDurationMs,
                     isPlaying = uiState.isPlaying,
+                    selectedClip = uiState.selectedClip,
                     rippleEnabled = project.rippleModeEnabled,
                     snapEnabled = project.snappingEnabled,
                     onTogglePlay = { onSetPlaying(!uiState.isPlaying) },
                     onStepFrame = onStepFrame,
+                    onToggleKeyframe = {
+                        val sel = uiState.selectedClip
+                        if (sel != null) {
+                            val localMs = (uiState.playheadMs - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
+                            val hadKf = sel.hasKeyframeAt(localMs)
+                            onToggleKeyframe(null)
+                            statusBannerText = if (hadKf) "Keyframe removido" else "Keyframe adicionado"
+                            statusBannerNonce++
+                        }
+                    },
                     onToggleRipple = {
                         val next = !project.rippleModeEnabled
                         statusBannerText = if (next) rippleOnMsg else rippleOffMsg
@@ -820,9 +890,15 @@ fun EditorScreen(
                             ClipInspectorPanel(
                                 clip = uiState.selectedClip,
                                 tab = uiState.inspectorTab,
+                                playheadMs = uiState.playheadMs,
                                 onUpdateClip = onUpdateClip,
                                 onDetectBeats = onDetectBeats,
                                 onClearBeats = onClearBeats,
+                                onToggleKeyframe = onToggleKeyframe,
+                                onUpdateEasing = onUpdateKeyframeEasing,
+                                onClearKeyframes = onClearKeyframes,
+                                onJumpPrevKeyframe = onJumpPrevKeyframe,
+                                onJumpNextKeyframe = onJumpNextKeyframe,
                                 onClose = { onSetInspectorTab(InspectorTab.NONE) }
                             )
                         } else {
@@ -877,6 +953,12 @@ fun EditorScreen(
                                                     label = stringResource(R.string.editor_volume_tab),
                                                     active = uiState.inspectorTab == InspectorTab.AUDIO,
                                                     onClick = { onSetInspectorTab(InspectorTab.AUDIO) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.AutoGraph,
+                                                    label = stringResource(R.string.editor_keyframes_tab),
+                                                    active = uiState.inspectorTab == InspectorTab.KEYFRAMES,
+                                                    onClick = { onSetInspectorTab(InspectorTab.KEYFRAMES) }
                                                 )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.TrendingUp,
@@ -935,6 +1017,12 @@ fun EditorScreen(
                                                     label = stringResource(R.string.editor_transform),
                                                     active = uiState.inspectorTab == InspectorTab.TRANSFORM,
                                                     onClick = { onSetInspectorTab(InspectorTab.TRANSFORM) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.AutoGraph,
+                                                    label = stringResource(R.string.editor_keyframes_tab),
+                                                    active = uiState.inspectorTab == InspectorTab.KEYFRAMES,
+                                                    onClick = { onSetInspectorTab(InspectorTab.KEYFRAMES) }
                                                 )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.MovieFilter,
@@ -1217,6 +1305,7 @@ private fun PreviewStage(
     exoPlayer: ExoPlayer?,
     overlayPlayer: ExoPlayer?,
     project: CalyProject,
+    playheadMs: Long,
     baseClip: Clip?,
     overlayClip: Clip?,
     manipulatedClip: Clip?,
@@ -1251,6 +1340,7 @@ private fun PreviewStage(
             PreviewCanvasContent(
                 exoPlayer = exoPlayer,
                 overlayPlayer = overlayPlayer,
+                playheadMs = playheadMs,
                 baseClip = baseClip,
                 overlayClip = overlayClip,
                 manipulatedClip = manipulatedClip,
@@ -1287,6 +1377,7 @@ private fun PreviewStage(
                 PreviewCanvasContent(
                     exoPlayer = exoPlayer,
                     overlayPlayer = overlayPlayer,
+                    playheadMs = playheadMs,
                     baseClip = baseClip,
                     overlayClip = overlayClip,
                     manipulatedClip = manipulatedClip,
@@ -1321,26 +1412,29 @@ private fun computeFittedMediaSize(
 private fun isPointInsideFittedClip(
     point: Offset,
     clip: Clip,
+    playheadMs: Long,
     mediaRatio: Float,
     canvasSize: IntSize,
     isOverlay: Boolean,
     marginPx: Float
 ): Boolean {
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val t = clip.evaluateTransformAt(localMs)
     val cw = canvasSize.width.coerceAtLeast(1).toFloat()
     val ch = canvasSize.height.coerceAtLeast(1).toFloat()
-    val fillCanvas = !isOverlay && clip.transform.scaleMode == VideoScaleMode.FILL
+    val fillCanvas = !isOverlay && t.scaleMode == VideoScaleMode.FILL
     val (fitW, fitH) = computeFittedMediaSize(canvasSize, mediaRatio, fillCanvas)
-    val cx = cw * (0.5f + clip.transform.translationX)
-    val cy = ch * (0.5f + clip.transform.translationY)
+    val cx = cw * (0.5f + t.translationX)
+    val cy = ch * (0.5f + t.translationY)
     val dx = point.x - cx
     val dy = point.y - cy
-    val rad = Math.toRadians(-clip.transform.rotationDegrees.toDouble())
+    val rad = Math.toRadians(-t.rotationDegrees.toDouble())
     val cosA = cos(rad).toFloat()
     val sinA = sin(rad).toFloat()
     val localX = dx * cosA - dy * sinA
     val localY = dx * sinA + dy * cosA
-    val halfW = fitW * 0.5f * clip.transform.scale + marginPx
-    val halfH = fitH * 0.5f * clip.transform.scale + marginPx
+    val halfW = fitW * 0.5f * t.scale + marginPx
+    val halfH = fitH * 0.5f * t.scale + marginPx
     return abs(localX) <= halfW && abs(localY) <= halfH
 }
 
@@ -1349,6 +1443,7 @@ private fun isPointInsideFittedClip(
 private fun PreviewCanvasContent(
     exoPlayer: ExoPlayer?,
     overlayPlayer: ExoPlayer?,
+    playheadMs: Long,
     baseClip: Clip?,
     overlayClip: Clip?,
     manipulatedClip: Clip?,
@@ -1376,6 +1471,7 @@ private fun PreviewCanvasContent(
     }
 
     val hitMarginPx = with(density) { 14.dp.toPx() }
+    val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val latestBaseClip by rememberUpdatedState(baseClip)
     val latestOverlayClip by rememberUpdatedState(overlayClip)
     val latestManipClip by rememberUpdatedState(manipulatedClip)
@@ -1385,7 +1481,7 @@ private fun PreviewCanvasContent(
 
     fun resolveHitClip(position: Offset): Clip? {
         val ov = latestOverlayClip
-        if (ov != null && isPointInsideFittedClip(position, ov, ratioForClip(ov), canvasSize, isOverlay = true, marginPx = hitMarginPx)) {
+        if (ov != null && isPointInsideFittedClip(position, ov, latestPlayheadMs, ratioForClip(ov), canvasSize, isOverlay = true, marginPx = hitMarginPx)) {
             return ov
         }
         return latestBaseClip ?: ov
@@ -1412,8 +1508,9 @@ private fun PreviewCanvasContent(
                         }
                         val resetScale = if (hit.id == latestOverlayClip?.id) 0.58f else 1f
                         latestOnTransform(hit.id, true) {
+                            val localMs = (latestPlayheadMs - it.startPositionMs).coerceIn(0L, it.timelineDurationMs)
                             it.copy(
-                                transform = it.transform.copy(
+                                transform = it.evaluateTransformAt(localMs).copy(
                                     scale = resetScale,
                                     translationX = 0f,
                                     translationY = 0f,
@@ -1431,10 +1528,12 @@ private fun PreviewCanvasContent(
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     val targetClip = resolveHitClip(firstDown.position) ?: latestManipClip ?: return@awaitEachGesture
                     val targetId = targetClip.id
-                    var rawScale = targetClip.transform.scale
-                    var rawRot = targetClip.transform.rotationDegrees
-                    var rawX = targetClip.transform.translationX
-                    var rawY = targetClip.transform.translationY
+                    val startLocalMs = (latestPlayheadMs - targetClip.startPositionMs).coerceIn(0L, targetClip.timelineDurationMs)
+                    val startTransform = targetClip.evaluateTransformAt(startLocalMs)
+                    var rawScale = startTransform.scale
+                    var rawRot = startTransform.rotationDegrees
+                    var rawX = startTransform.translationX
+                    var rawY = startTransform.translationY
                     var pastTouchSlop = false
                     var zoomAcc = 1f
                     var rotAcc = 0f
@@ -1499,8 +1598,9 @@ private fun PreviewCanvasContent(
 
                                         didMutate = true
                                         latestOnTransform(targetId, false) {
+                                            val localMs = (latestPlayheadMs - it.startPositionMs).coerceIn(0L, it.timelineDurationMs)
                                             it.copy(
-                                                transform = it.transform.copy(
+                                                transform = it.evaluateTransformAt(localMs).copy(
                                                     scale = rawScale,
                                                     rotationDegrees = outRot,
                                                     translationX = outX,
@@ -1531,6 +1631,7 @@ private fun PreviewCanvasContent(
         if (baseClip != null) {
             ClipPreviewLayer(
                 clip = baseClip,
+                playheadMs = playheadMs,
                 player = exoPlayer,
                 canvasSize = canvasSize,
                 mediaRatio = ratioForClip(baseClip),
@@ -1543,6 +1644,7 @@ private fun PreviewCanvasContent(
         if (overlayClip != null) {
             ClipPreviewLayer(
                 clip = overlayClip,
+                playheadMs = playheadMs,
                 player = overlayPlayer,
                 canvasSize = canvasSize,
                 mediaRatio = ratioForClip(overlayClip),
@@ -1556,6 +1658,7 @@ private fun PreviewCanvasContent(
             val isManipOverlay = manipulatedClip.id == overlayClip?.id
             InteractiveTransformHandlesOverlay(
                 clip = manipulatedClip,
+                playheadMs = playheadMs,
                 canvasSize = canvasSize,
                 mediaRatio = ratioForClip(manipulatedClip),
                 isOverlay = isManipOverlay,
@@ -1609,6 +1712,7 @@ private fun PreviewCanvasContent(
 @Composable
 private fun ClipPreviewLayer(
     clip: Clip,
+    playheadMs: Long,
     player: ExoPlayer?,
     canvasSize: IntSize,
     mediaRatio: Float,
@@ -1618,8 +1722,9 @@ private fun ClipPreviewLayer(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val transform = clip.transform
-    val grade = clip.colorGrade
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val transform = clip.evaluateTransformAt(localMs)
+    val grade = clip.evaluateColorGradeAt(localMs)
     val cw = canvasSize.width.coerceAtLeast(1).toFloat()
     val ch = canvasSize.height.coerceAtLeast(1).toFloat()
     val (fitW, fitH) = computeFittedMediaSize(
@@ -1769,6 +1874,7 @@ private fun ClipPreviewLayer(
 @Composable
 private fun InteractiveTransformHandlesOverlay(
     clip: Clip,
+    playheadMs: Long,
     canvasSize: IntSize,
     mediaRatio: Float,
     isOverlay: Boolean,
@@ -1778,7 +1884,8 @@ private fun InteractiveTransformHandlesOverlay(
     onDragStateChanged: (Boolean) -> Unit,
     onTransformChange: (Boolean, (Clip) -> Clip) -> Unit
 ) {
-    val t = clip.transform
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val t = clip.evaluateTransformAt(localMs)
     val cw = canvasSize.width.coerceAtLeast(1).toFloat()
     val ch = canvasSize.height.coerceAtLeast(1).toFloat()
     val (fitW, fitH) = computeFittedMediaSize(
@@ -1807,6 +1914,7 @@ private fun InteractiveTransformHandlesOverlay(
     val topMid = rotateLocal(0f, -halfH)
 
     val latestClip by rememberUpdatedState(clip)
+    val latestLocalMs by rememberUpdatedState(localMs)
     val latestCx by rememberUpdatedState(cx)
     val latestCy by rememberUpdatedState(cy)
     val latestRotKnob by rememberUpdatedState(rotKnob)
@@ -1872,7 +1980,7 @@ private fun InteractiveTransformHandlesOverlay(
                                 val startCorner = latestCorner
                                 dragPos = startCorner
                                 startDist = hypot(startCorner.x - latestCx, startCorner.y - latestCy).coerceAtLeast(24f)
-                                startScale = latestClip.transform.scale
+                                startScale = latestClip.evaluateTransformAt(latestLocalMs).scale
                             },
                             onDragCancel = {
                                 handleDragging = false
@@ -1890,7 +1998,7 @@ private fun InteractiveTransformHandlesOverlay(
                                 val ratio = currentDist / startDist
                                 val nextScale = (startScale * ratio).coerceIn(0.20f, 3f)
                                 latestOnChange(false) {
-                                    it.copy(transform = it.transform.copy(scale = nextScale))
+                                    it.copy(transform = it.evaluateTransformAt(latestLocalMs).copy(scale = nextScale))
                                 }
                             }
                         )
@@ -1946,7 +2054,7 @@ private fun InteractiveTransformHandlesOverlay(
                                 normalized
                             }
                             latestOnChange(false) {
-                                it.copy(transform = it.transform.copy(rotationDegrees = snapped))
+                                it.copy(transform = it.evaluateTransformAt(latestLocalMs).copy(rotationDegrees = snapped))
                             }
                         }
                     )
@@ -1986,10 +2094,12 @@ private fun TransportStrip(
     playheadMs: Long,
     totalDurationMs: Long,
     isPlaying: Boolean,
+    selectedClip: Clip?,
     rippleEnabled: Boolean,
     snapEnabled: Boolean,
     onTogglePlay: () -> Unit,
     onStepFrame: (Int) -> Unit,
+    onToggleKeyframe: () -> Unit,
     onToggleRipple: () -> Unit,
     onToggleSnap: () -> Unit
 ) {
@@ -2081,6 +2191,16 @@ private fun TransportStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectedClip != null) {
+                val localMs = (playheadMs - selectedClip.startPositionMs).coerceIn(0L, selectedClip.timelineDurationMs)
+                val hasAtPlayhead = selectedClip.hasKeyframeAt(localMs)
+                val hasAny = selectedClip.hasAnyKeyframes
+                KeyframeQuickPill(
+                    active = hasAtPlayhead,
+                    clipHasKeyframes = hasAny,
+                    onClick = onToggleKeyframe
+                )
+            }
             MorphingTogglePill(
                 checked = rippleEnabled,
                 icon = Icons.Rounded.Link,
@@ -2093,6 +2213,104 @@ private fun TransportStrip(
                 label = null,
                 onCheckedChange = { onToggleSnap() }
             )
+        }
+    }
+}
+
+@Composable
+private fun KeyframeQuickPill(
+    active: Boolean,
+    clipHasKeyframes: Boolean,
+    onClick: () -> Unit
+) {
+    val prefs = LocalStudioPreferences.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = CalyMotion.snappyPressSpring(prefs.motionPreference),
+        label = "kfPillScale"
+    )
+    val corner by animateDpAsState(
+        targetValue = if (active) 11.dp else 18.dp,
+        animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
+        label = "kfPillCorner"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            active -> Color(0xFF00E5FF)
+            clipHasKeyframes -> Color(0xFF00E5FF).copy(alpha = 0.16f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "kfPillBg"
+    )
+    val diamondColor by animateColorAsState(
+        targetValue = when {
+            active -> Color.Black
+            clipHasKeyframes -> Color(0xFF00E5FF)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "kfDiamondColor"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(corner),
+        color = bgColor,
+        border = if (clipHasKeyframes && !active) {
+            BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f))
+        } else null,
+        modifier = Modifier
+            .size(34.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(corner))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                if (prefs.hapticFeedbackEnabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val r = size.minDimension * 0.44f
+                val diamond = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(cx, cy - r)
+                    lineTo(cx + r, cy)
+                    lineTo(cx, cy + r)
+                    lineTo(cx - r, cy)
+                    close()
+                }
+                if (active) {
+                    drawPath(diamond, color = diamondColor)
+                } else {
+                    drawPath(diamond, color = diamondColor, style = Stroke(width = 2.dp.toPx()))
+                    val plusR = r * 0.34f
+                    drawLine(
+                        color = diamondColor,
+                        start = Offset(cx - plusR, cy),
+                        end = Offset(cx + plusR, cy),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                    drawLine(
+                        color = diamondColor,
+                        start = Offset(cx, cy - plusR),
+                        end = Offset(cx, cy + plusR),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                }
+            }
         }
     }
 }

@@ -20,7 +20,9 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.caly.studio.engine.media.CalyAudioDspProcessor
 import com.caly.studio.engine.nativecore.CalyNativeEngine
 import com.caly.studio.core.designsystem.StudioPreferencesRepository
+import com.caly.studio.core.model.AnimatableProperty
 import com.caly.studio.core.model.AspectRatio
+import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ExportResolution
@@ -50,6 +52,7 @@ enum class InspectorTab {
     SPEED,
     TRANSFORM,
     COLOR,
+    KEYFRAMES,
     AUDIO,
     FADE,
     PITCH_SPEED,
@@ -765,8 +768,100 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _editorState.value
         val project = state.project ?: return
         val clipId = state.selectedClipId ?: return
-        val next = TimelineEngine.updateClip(project, clipId, updater)
+        val playhead = state.playheadMs
+        val next = TimelineEngine.updateClip(project, clipId) { prev ->
+            val localMs = (playhead - prev.startPositionMs).coerceIn(0L, prev.timelineDurationMs)
+            val mutated = updater(prev)
+            TimelineEngine.syncAutoKeyframes(prev, mutated, localMs)
+        }
         if (commit) commitProject(next) else previewProjectEdit(next)
+    }
+
+    fun defaultKeyframePropertiesForCurrentContext(clip: Clip, tab: InspectorTab): Set<AnimatableProperty> = when {
+        clip.kind == MediaKind.AUDIO || tab == InspectorTab.AUDIO || tab == InspectorTab.FADE || tab == InspectorTab.AUDIO_EQ ->
+            setOf(AnimatableProperty.VOLUME)
+        tab == InspectorTab.COLOR ->
+            setOf(
+                AnimatableProperty.EXPOSURE,
+                AnimatableProperty.CONTRAST,
+                AnimatableProperty.SATURATION,
+                AnimatableProperty.TEMPERATURE,
+                AnimatableProperty.VIGNETTE
+            )
+        else ->
+            setOf(
+                AnimatableProperty.SCALE,
+                AnimatableProperty.POS_X,
+                AnimatableProperty.POS_Y,
+                AnimatableProperty.ROTATION,
+                AnimatableProperty.OPACITY
+            )
+    }
+
+    fun toggleKeyframeAtPlayhead(properties: Set<AnimatableProperty>? = null) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clip = state.selectedClip ?: return
+        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val targetProps = properties ?: defaultKeyframePropertiesForCurrentContext(clip, state.inspectorTab)
+        val next = TimelineEngine.toggleKeyframesAt(
+            project = project,
+            clipId = clip.id,
+            localTimeMs = localMs,
+            properties = targetProps
+        )
+        commitProject(next)
+    }
+
+    fun updateKeyframeEasingAtPlayhead(
+        easing: BezierEasing,
+        properties: Set<AnimatableProperty>? = null,
+        commit: Boolean = true
+    ) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clip = state.selectedClip ?: return
+        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val next = TimelineEngine.updateSegmentEasing(
+            project = project,
+            clipId = clip.id,
+            localTimeMs = localMs,
+            easing = easing,
+            properties = properties
+        )
+        if (commit) commitProject(next) else previewProjectEdit(next)
+    }
+
+    fun clearKeyframesOnSelected(properties: Set<AnimatableProperty>? = null) {
+        val state = _editorState.value
+        val project = state.project ?: return
+        val clipId = state.selectedClipId ?: return
+        val next = TimelineEngine.clearKeyframes(project, clipId, properties)
+        commitProject(next)
+    }
+
+    fun jumpToPreviousKeyframe(properties: Set<AnimatableProperty>? = null) {
+        val state = _editorState.value
+        val clip = state.selectedClip ?: return
+        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val prevLocal = TimelineEngine.previousKeyframeMs(clip, localMs, properties) ?: return
+        val targetGlobal = (clip.startPositionMs + prevLocal).coerceAtLeast(0L)
+        _editorState.value = _editorState.value.copy(
+            isPlaying = false,
+            smoothScrollRequest = SmoothScrollRequest(id = System.nanoTime(), targetMs = targetGlobal)
+        )
+    }
+
+    fun jumpToNextKeyframe(properties: Set<AnimatableProperty>? = null) {
+        val state = _editorState.value
+        val clip = state.selectedClip ?: return
+        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val nextLocal = TimelineEngine.nextKeyframeMs(clip, localMs, properties) ?: return
+        val targetGlobal = (clip.startPositionMs + nextLocal).coerceAtLeast(0L)
+        _editorState.value = _editorState.value.copy(
+            isPlaying = false,
+            smoothScrollRequest = SmoothScrollRequest(id = System.nanoTime(), targetMs = targetGlobal)
+        )
     }
 
     fun toggleTrackMute(trackId: String) {

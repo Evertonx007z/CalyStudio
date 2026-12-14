@@ -33,6 +33,7 @@
     <string name="editor_add_track">Trilha</string>
     <string name="editor_split">Dividir</string>
     <string name="editor_speed_tab">Velocidade</string>
+    <string name="editor_keyframes_tab">Animar</string>
     <string name="editor_color">Cor</string>
     <string name="editor_transform">Ajustar</string>
     <string name="editor_audio_tab">Áudio</string>

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -105,6 +106,8 @@ import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.ExpressiveActionButton
 import com.caly.studio.core.designsystem.ExpressiveSegmentedSelector
 import com.caly.studio.core.designsystem.LocalStudioPreferences
+import com.caly.studio.core.model.AnimatableProperty
+import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ClipColorGrade
@@ -157,9 +160,15 @@ private enum class EqParam {
 fun ClipInspectorPanel(
     clip: Clip?,
     tab: InspectorTab,
+    playheadMs: Long = 0L,
     onUpdateClip: (commit: Boolean, (Clip) -> Clip) -> Unit,
     onDetectBeats: (Float) -> Unit = {},
     onClearBeats: () -> Unit = {},
+    onToggleKeyframe: (Set<AnimatableProperty>?) -> Unit = {},
+    onUpdateEasing: (BezierEasing, Set<AnimatableProperty>?, Boolean) -> Unit = { _, _, _ -> },
+    onClearKeyframes: (Set<AnimatableProperty>?) -> Unit = {},
+    onJumpPrevKeyframe: (Set<AnimatableProperty>?) -> Unit = {},
+    onJumpNextKeyframe: (Set<AnimatableProperty>?) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -195,6 +204,7 @@ fun ClipInspectorPanel(
         ) {
             val (headerIcon, headerTitle) = when (tab) {
                 InspectorTab.SPEED -> Icons.Rounded.Speed to stringResource(R.string.editor_speed_tab)
+                InspectorTab.KEYFRAMES -> Icons.Rounded.AutoGraph to stringResource(R.string.editor_keyframes_tab)
                 InspectorTab.TRANSFORM -> Icons.Rounded.Tune to stringResource(R.string.editor_transform)
                 InspectorTab.COLOR -> Icons.Rounded.MovieFilter to stringResource(R.string.editor_color)
                 InspectorTab.AUDIO -> Icons.AutoMirrored.Rounded.VolumeUp to stringResource(R.string.editor_volume_tab)
@@ -249,6 +259,7 @@ fun ClipInspectorPanel(
                             .clickable {
                                 when (tab) {
                                     InspectorTab.SPEED -> onUpdateClip(true) { it.copy(speed = 1f) }
+                                    InspectorTab.KEYFRAMES -> onClearKeyframes(null)
                                     InspectorTab.TRANSFORM -> onUpdateClip(true) { it.copy(transform = ClipTransform()) }
                                     InspectorTab.COLOR -> onUpdateClip(true) { it.copy(colorGrade = ClipColorGrade()) }
                                     InspectorTab.AUDIO -> onUpdateClip(true) { it.copy(volume = 1f, isMuted = false) }
@@ -303,9 +314,29 @@ fun ClipInspectorPanel(
             ) { currentTab ->
                 when (currentTab) {
                     InspectorTab.SPEED -> SpeedInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
-                    InspectorTab.TRANSFORM -> TransformInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
-                    InspectorTab.COLOR -> ColorInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
-                    InspectorTab.AUDIO -> AudioInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
+                    InspectorTab.KEYFRAMES -> KeyframeInspectorBody(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        onToggleKeyframe = onToggleKeyframe,
+                        onUpdateEasing = onUpdateEasing,
+                        onJumpPrev = onJumpPrevKeyframe,
+                        onJumpNext = onJumpNextKeyframe
+                    )
+                    InspectorTab.TRANSFORM -> TransformInspectorBody(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        onUpdateClip = onUpdateClip
+                    )
+                    InspectorTab.COLOR -> ColorInspectorBody(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        onUpdateClip = onUpdateClip
+                    )
+                    InspectorTab.AUDIO -> AudioInspectorBody(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        onUpdateClip = onUpdateClip
+                    )
                     InspectorTab.FADE -> FadeInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
                     InspectorTab.PITCH_SPEED -> PitchSpeedInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
                     InspectorTab.AUDIO_EQ -> AudioEqInspectorBody(clip = clip, onUpdateClip = onUpdateClip)
@@ -356,9 +387,12 @@ private fun SpeedInspectorBody(
 @Composable
 private fun TransformInspectorBody(
     clip: Clip,
+    playheadMs: Long,
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit
 ) {
     var activeParam by remember { mutableStateOf(TransformParam.SCALE) }
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val evalTransform = clip.evaluateTransformAt(localMs)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (activeParam) {
@@ -371,7 +405,7 @@ private fun TransformInspectorBody(
                 ) {
                     ExpressiveSegmentedSelector(
                         options = VideoScaleMode.entries,
-                        selected = clip.transform.scaleMode,
+                        selected = evalTransform.scaleMode,
                         labelOf = {
                             when (it) {
                                 VideoScaleMode.FIT -> fitLabel
@@ -381,7 +415,7 @@ private fun TransformInspectorBody(
                         onSelect = { mode ->
                             onUpdateClip(true) {
                                 it.copy(
-                                    transform = it.transform.copy(
+                                    transform = it.evaluateTransformAt(localMs).copy(
                                         scaleMode = mode,
                                         scale = 1f,
                                         translationX = 0f,
@@ -412,13 +446,13 @@ private fun TransformInspectorBody(
             }
             TransformParam.SCALE -> {
                 PrecisionRulerDial(
-                    value = clip.transform.scale,
+                    value = evalTransform.scale,
                     valueRange = 0.25f..3f,
                     defaultValue = 1f,
-                    formattedValue = "${(clip.transform.scale * 100).roundToInt()}%",
-                    subtitle = "Pinça ou alças no vídeo",
+                    formattedValue = "${(evalTransform.scale * 100).roundToInt()}%",
+                    subtitle = if (clip.hasTransformKeyframes) "Auto-keyframe ativo" else "Pinça ou alças no vídeo",
                     onValueChange = { v ->
-                        onUpdateClip(false) { it.copy(transform = it.transform.copy(scale = v)) }
+                        onUpdateClip(false) { it.copy(transform = it.evaluateTransformAt(localMs).copy(scale = v)) }
                     },
                     onValueChangeFinished = { onUpdateClip(true) { it } }
                 )
@@ -426,14 +460,14 @@ private fun TransformInspectorBody(
             TransformParam.ROTATION -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrecisionRulerDial(
-                        value = clip.transform.rotationDegrees,
+                        value = evalTransform.rotationDegrees,
                         valueRange = -180f..180f,
                         defaultValue = 0f,
-                        formattedValue = "${clip.transform.rotationDegrees.roundToInt()}°",
-                        subtitle = null,
+                        formattedValue = "${evalTransform.rotationDegrees.roundToInt()}°",
+                        subtitle = if (clip.hasTransformKeyframes) "Auto-keyframe ativo" else null,
                         onValueChange = { v ->
                             val snapped = if (abs(v) < 2.5f) 0f else v
-                            onUpdateClip(false) { it.copy(transform = it.transform.copy(rotationDegrees = snapped)) }
+                            onUpdateClip(false) { it.copy(transform = it.evaluateTransformAt(localMs).copy(rotationDegrees = snapped)) }
                         },
                         onValueChangeFinished = { onUpdateClip(true) { it } }
                     )
@@ -447,17 +481,18 @@ private fun TransformInspectorBody(
                             selected = false,
                             onClick = {
                                 onUpdateClip(true) {
-                                    val next = ((it.transform.rotationDegrees - 90f + 180f) % 360f + 360f) % 360f - 180f
-                                    it.copy(transform = it.transform.copy(rotationDegrees = next))
+                                    val baseT = it.evaluateTransformAt(localMs)
+                                    val next = ((baseT.rotationDegrees - 90f + 180f) % 360f + 360f) % 360f - 180f
+                                    it.copy(transform = baseT.copy(rotationDegrees = next))
                                 }
                             },
                             modifier = Modifier.weight(1f)
                         )
                         QuickPresetChip(
                             label = "0°",
-                            selected = abs(clip.transform.rotationDegrees) < 1f,
+                            selected = abs(evalTransform.rotationDegrees) < 1f,
                             onClick = {
-                                onUpdateClip(true) { it.copy(transform = it.transform.copy(rotationDegrees = 0f)) }
+                                onUpdateClip(true) { it.copy(transform = it.evaluateTransformAt(localMs).copy(rotationDegrees = 0f)) }
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -467,8 +502,9 @@ private fun TransformInspectorBody(
                             selected = false,
                             onClick = {
                                 onUpdateClip(true) {
-                                    val next = ((it.transform.rotationDegrees + 90f + 180f) % 360f + 360f) % 360f - 180f
-                                    it.copy(transform = it.transform.copy(rotationDegrees = next))
+                                    val baseT = it.evaluateTransformAt(localMs)
+                                    val next = ((baseT.rotationDegrees + 90f + 180f) % 360f + 360f) % 360f - 180f
+                                    it.copy(transform = baseT.copy(rotationDegrees = next))
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -478,13 +514,13 @@ private fun TransformInspectorBody(
             }
             TransformParam.OPACITY -> {
                 PrecisionRulerDial(
-                    value = clip.transform.opacity,
+                    value = evalTransform.opacity,
                     valueRange = 0f..1f,
                     defaultValue = 1f,
-                    formattedValue = "${(clip.transform.opacity * 100).roundToInt()}%",
-                    subtitle = null,
+                    formattedValue = "${(evalTransform.opacity * 100).roundToInt()}%",
+                    subtitle = if (clip.hasTransformKeyframes) "Auto-keyframe ativo" else null,
                     onValueChange = { v ->
-                        onUpdateClip(false) { it.copy(transform = it.transform.copy(opacity = v)) }
+                        onUpdateClip(false) { it.copy(transform = it.evaluateTransformAt(localMs).copy(opacity = v)) }
                     },
                     onValueChangeFinished = { onUpdateClip(true) { it } }
                 )
@@ -499,28 +535,28 @@ private fun TransformInspectorBody(
                 icon = Icons.Rounded.AspectRatio,
                 label = "Formato",
                 selected = activeParam == TransformParam.FRAMING,
-                modified = clip.transform.scaleMode != VideoScaleMode.FIT,
+                modified = evalTransform.scaleMode != VideoScaleMode.FIT,
                 onClick = { activeParam = TransformParam.FRAMING }
             )
             ExpressiveDialTab(
                 icon = Icons.Rounded.ZoomIn,
                 label = "Escala",
                 selected = activeParam == TransformParam.SCALE,
-                modified = abs(clip.transform.scale - 1f) > 0.01f,
+                modified = abs(evalTransform.scale - 1f) > 0.01f,
                 onClick = { activeParam = TransformParam.SCALE }
             )
             ExpressiveDialTab(
                 icon = Icons.AutoMirrored.Rounded.RotateRight,
                 label = "Girar",
                 selected = activeParam == TransformParam.ROTATION,
-                modified = abs(clip.transform.rotationDegrees) > 0.5f,
+                modified = abs(evalTransform.rotationDegrees) > 0.5f,
                 onClick = { activeParam = TransformParam.ROTATION }
             )
             ExpressiveDialTab(
                 icon = Icons.Rounded.Opacity,
                 label = "Opac.",
                 selected = activeParam == TransformParam.OPACITY,
-                modified = clip.transform.opacity < 0.99f,
+                modified = evalTransform.opacity < 0.99f,
                 onClick = { activeParam = TransformParam.OPACITY }
             )
         }
@@ -530,10 +566,12 @@ private fun TransformInspectorBody(
 @Composable
 private fun ColorInspectorBody(
     clip: Clip,
+    playheadMs: Long,
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit
 ) {
     var activeParam by remember { mutableStateOf(ColorParam.EXPOSURE) }
-    val g = clip.colorGrade
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val g = clip.evaluateColorGradeAt(localMs)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (activeParam) {
@@ -543,7 +581,7 @@ private fun ColorInspectorBody(
                 defaultValue = 0f,
                 formattedValue = String.format(Locale.US, "%+.0f", g.exposure * 100f),
                 subtitle = stringResource(R.string.editor_exposure),
-                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.colorGrade.copy(exposure = v)) } },
+                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.evaluateColorGradeAt(localMs).copy(exposure = v)) } },
                 onValueChangeFinished = { onUpdateClip(true) { it } }
             )
             ColorParam.CONTRAST -> PrecisionRulerDial(
@@ -552,7 +590,7 @@ private fun ColorInspectorBody(
                 defaultValue = 0f,
                 formattedValue = String.format(Locale.US, "%+.0f", g.contrast * 100f),
                 subtitle = stringResource(R.string.editor_contrast),
-                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.colorGrade.copy(contrast = v)) } },
+                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.evaluateColorGradeAt(localMs).copy(contrast = v)) } },
                 onValueChangeFinished = { onUpdateClip(true) { it } }
             )
             ColorParam.SATURATION -> PrecisionRulerDial(
@@ -561,7 +599,7 @@ private fun ColorInspectorBody(
                 defaultValue = 0f,
                 formattedValue = String.format(Locale.US, "%+.0f", g.saturation * 100f),
                 subtitle = stringResource(R.string.editor_saturation),
-                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.colorGrade.copy(saturation = v)) } },
+                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.evaluateColorGradeAt(localMs).copy(saturation = v)) } },
                 onValueChangeFinished = { onUpdateClip(true) { it } }
             )
             ColorParam.TEMPERATURE -> PrecisionRulerDial(
@@ -570,7 +608,7 @@ private fun ColorInspectorBody(
                 defaultValue = 0f,
                 formattedValue = String.format(Locale.US, "%+.0f", g.temperature * 100f),
                 subtitle = stringResource(R.string.editor_temperature),
-                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.colorGrade.copy(temperature = v)) } },
+                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.evaluateColorGradeAt(localMs).copy(temperature = v)) } },
                 onValueChangeFinished = { onUpdateClip(true) { it } }
             )
             ColorParam.VIGNETTE -> PrecisionRulerDial(
@@ -579,7 +617,7 @@ private fun ColorInspectorBody(
                 defaultValue = 0f,
                 formattedValue = "${(g.vignette * 100).roundToInt()}%",
                 subtitle = stringResource(R.string.editor_vignette),
-                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.colorGrade.copy(vignette = v)) } },
+                onValueChange = { v -> onUpdateClip(false) { it.copy(colorGrade = it.evaluateColorGradeAt(localMs).copy(vignette = v)) } },
                 onValueChangeFinished = { onUpdateClip(true) { it } }
             )
         }
@@ -630,16 +668,19 @@ private fun ColorInspectorBody(
 @Composable
 private fun AudioInspectorBody(
     clip: Clip,
+    playheadMs: Long,
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit
 ) {
     val volumePresets = listOf(0f, 0.5f, 1f, 1.5f, 2f)
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val evalVol = clip.evaluateVolumeAt(localMs)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PrecisionRulerDial(
-            value = if (clip.isMuted) 0f else clip.volume,
+            value = if (clip.isMuted) 0f else evalVol,
             valueRange = 0f..2f,
             defaultValue = 1f,
-            formattedValue = if (clip.isMuted) "0%" else "${(clip.volume * 100).roundToInt()}%",
-            subtitle = if (clip.isMuted) "Mutado" else stringResource(R.string.editor_volume),
+            formattedValue = if (clip.isMuted) "0%" else "${(evalVol * 100).roundToInt()}%",
+            subtitle = if (clip.isMuted) "Mutado" else if (clip.hasVolumeKeyframes) "Auto-keyframe ativo" else stringResource(R.string.editor_volume),
             onValueChange = { v ->
                 onUpdateClip(false) { it.copy(volume = v, isMuted = v <= 0.01f) }
             },
@@ -653,13 +694,13 @@ private fun AudioInspectorBody(
                 label = if (clip.isMuted) "Som" else "Mutar",
                 icon = if (clip.isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                 selected = clip.isMuted,
-                onClick = { onUpdateClip(true) { it.copy(isMuted = !it.isMuted) } },
+                onClick = { onUpdateClip(true) { it.copy(isMuted = !it.isMuted, volume = it.evaluateVolumeAt(localMs)) } },
                 modifier = Modifier.weight(1.3f)
             )
             volumePresets.forEach { preset ->
                 QuickPresetChip(
                     label = "${(preset * 100).toInt()}%",
-                    selected = !clip.isMuted && abs(clip.volume - preset) < 0.04f,
+                    selected = !clip.isMuted && abs(evalVol - preset) < 0.04f,
                     onClick = { onUpdateClip(true) { it.copy(volume = preset, isMuted = preset == 0f) } },
                     modifier = Modifier.weight(1f)
                 )
