@@ -931,9 +931,10 @@ private fun TimelineClipBlock(
     )
     val bodyCorner by animateDpAsState(
         targetValue = if (showHandles) 0.dp else 14.dp,
-        animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
         label = "clipBodyCorner"
     )
+    val safeBodyCorner = bodyCorner.coerceAtLeast(0.dp)
     val liftScale by animateFloatAsState(
         targetValue = if (isLifted) 1.04f else 1f,
         animationSpec = CalyMotion.snappyPressSpring(prefs.motionPreference),
@@ -958,9 +959,9 @@ private fun TimelineClipBlock(
                 .onGloballyPositioned { coords ->
                     clipWindowLeft = coords.positionInWindow().x
                 }
-                .clip(RoundedCornerShape(bodyCorner))
+                .clip(RoundedCornerShape(safeBodyCorner))
                 .background(Color(track.accentColorArgb).copy(alpha = if (clip.kind == MediaKind.AUDIO) 0.28f else 0.22f))
-                .border(borderWidth, borderColor, RoundedCornerShape(bodyCorner))
+                .border(borderWidth.coerceAtLeast(0.dp), borderColor, RoundedCornerShape(safeBodyCorner))
                 .pointerInput(clip.id) {
                     detectTapGestures {
                         if (prefs.hapticFeedbackEnabled) {
