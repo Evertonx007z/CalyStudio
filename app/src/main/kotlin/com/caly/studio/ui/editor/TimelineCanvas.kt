@@ -105,7 +105,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -815,9 +817,16 @@ private fun ExpressiveTrackRail(
                         }
                     }
 
+                    val focusManager = LocalFocusManager.current
+                    val keyboardController = LocalSoftwareKeyboardController.current
+                    fun dismissTrackMenu() {
+                        menuOpen = false
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
                     DropdownMenu(
                         expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false }
+                        onDismissRequest = { dismissTrackMenu() }
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (track.isMuted) "Ativar áudio" else "Mutar trilha") },
@@ -828,7 +837,7 @@ private fun ExpressiveTrackRail(
                                 )
                             },
                             onClick = {
-                                menuOpen = false
+                                dismissTrackMenu()
                                 onToggleMute(track.id)
                             }
                         )
@@ -842,7 +851,7 @@ private fun ExpressiveTrackRail(
                                     )
                                 },
                                 onClick = {
-                                    menuOpen = false
+                                    dismissTrackMenu()
                                     onToggleVisibility(track.id)
                                 }
                             )
@@ -856,7 +865,7 @@ private fun ExpressiveTrackRail(
                                 )
                             },
                             onClick = {
-                                menuOpen = false
+                                dismissTrackMenu()
                                 onToggleLock(track.id)
                             }
                         )

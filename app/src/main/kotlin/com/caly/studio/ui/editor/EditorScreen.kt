@@ -145,7 +145,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -239,6 +241,13 @@ fun EditorScreen(
     val project = uiState.project ?: return
     val prefs = LocalStudioPreferences.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     BackHandler(enabled = !uiState.showExportSheet) {
         onBack()
@@ -1094,12 +1103,18 @@ fun EditorScreen(
                                                     )
                                                     DropdownMenu(
                                                         expanded = trackMenu,
-                                                        onDismissRequest = { trackMenu = false }
+                                                        onDismissRequest = {
+                                                            trackMenu = false
+                                                            focusManager.clearFocus(force = true)
+                                                            keyboardController?.hide()
+                                                        }
                                                     ) {
                                                         DropdownMenuItem(
                                                             text = { Text("+ Vídeo") },
                                                             onClick = {
                                                                 trackMenu = false
+                                                                focusManager.clearFocus(force = true)
+                                                                keyboardController?.hide()
                                                                 onAddTrack(TrackType.VIDEO)
                                                             }
                                                         )
@@ -1107,6 +1122,8 @@ fun EditorScreen(
                                                             text = { Text("+ Overlay") },
                                                             onClick = {
                                                                 trackMenu = false
+                                                                focusManager.clearFocus(force = true)
+                                                                keyboardController?.hide()
                                                                 onAddTrack(TrackType.OVERLAY)
                                                             }
                                                         )
@@ -1114,6 +1131,8 @@ fun EditorScreen(
                                                             text = { Text("+ Áudio") },
                                                             onClick = {
                                                                 trackMenu = false
+                                                                focusManager.clearFocus(force = true)
+                                                                keyboardController?.hide()
                                                                 onAddTrack(TrackType.AUDIO)
                                                             }
                                                         )
@@ -1196,6 +1215,8 @@ private fun EditorTopBar(
     onOpenExport: () -> Unit
 ) {
     var aspectMenu by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     Row(
         modifier = Modifier
@@ -1239,13 +1260,19 @@ private fun EditorTopBar(
                 }
                 DropdownMenu(
                     expanded = aspectMenu,
-                    onDismissRequest = { aspectMenu = false }
+                    onDismissRequest = {
+                        aspectMenu = false
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
                 ) {
                     AspectRatio.entries.forEach { ratio ->
                         DropdownMenuItem(
                             text = { Text(ratio.label) },
                             onClick = {
                                 aspectMenu = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
                                 onSetAspectRatio(ratio)
                             }
                         )
