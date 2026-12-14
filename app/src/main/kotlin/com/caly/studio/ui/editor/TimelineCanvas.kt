@@ -103,6 +103,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -213,6 +214,7 @@ fun MultiTrackTimeline(
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var viewportWindowLeft by remember { mutableFloatStateOf(0f) }
     var viewportWidthPx by remember { mutableFloatStateOf(1f) }
+    var timelineBoxHeightPx by remember { mutableFloatStateOf(600f) }
     var openTrackMenuId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hScroll) {
@@ -323,6 +325,7 @@ fun MultiTrackTimeline(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .onSizeChanged { timelineBoxHeightPx = it.height.toFloat().coerceAtLeast(1f) }
     ) {
         Row(
             modifier = Modifier
@@ -699,24 +702,51 @@ fun MultiTrackTimeline(
             )
         }
 
+        val menuStartPadPx = with(density) { (headerWidthDp + 8.dp).toPx() }
+        val rulerTopPx = with(density) { (rulerHeightDp + 8.dp).toPx() }
+        val estimatedCardH = with(density) {
+            if (activeMenuTrack?.type == TrackType.AUDIO) 144.dp.toPx() else 188.dp.toPx()
+        }
+        val rawMenuY = if (activeMenuTrackIdx >= 0) {
+            rulerTopPx + activeMenuTrackIdx * (trackHeightPx + trackSpacingPx) - vScroll.value
+        } else {
+            rulerTopPx
+        }
+        val maxMenuY = (timelineBoxHeightPx - estimatedCardH - with(density) { 8.dp.toPx() })
+            .coerceAtLeast(rulerTopPx)
+        val clampedMenuY = rawMenuY.coerceIn(rulerTopPx, maxMenuY)
+        var lastMenuY by remember { mutableFloatStateOf(rulerTopPx) }
+        if (activeMenuTrack != null) {
+            lastMenuY = clampedMenuY
+        }
+
         AnimatedVisibility(
             visible = activeMenuTrack != null,
             enter = scaleIn(
-                initialScale = 0.88f,
+                initialScale = 0.86f,
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
+                    if (prefs.leftHandedMode) 1f else 0f,
+                    0.2f
+                ),
                 animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)
             ) + fadeIn(tween(140)),
             exit = scaleOut(
-                targetScale = 0.90f,
+                targetScale = 0.88f,
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
+                    if (prefs.leftHandedMode) 1f else 0f,
+                    0.2f
+                ),
                 animationSpec = CalyMotion.effectsSpring(prefs.motionPreference)
             ) + fadeOut(tween(110)),
             modifier = Modifier
                 .zIndex(50f)
                 .align(if (prefs.leftHandedMode) Alignment.TopEnd else Alignment.TopStart)
-                .padding(
-                    start = if (prefs.leftHandedMode) 12.dp else headerWidthDp + 8.dp,
-                    end = if (prefs.leftHandedMode) headerWidthDp + 8.dp else 12.dp,
-                    top = (rulerHeightDp + 10.dp)
-                )
+                .offset {
+                    IntOffset(
+                        x = if (prefs.leftHandedMode) -menuStartPadPx.roundToInt() else menuStartPadPx.roundToInt(),
+                        y = lastMenuY.roundToInt()
+                    )
+                }
         ) {
             val menuTrack = activeMenuTrack ?: return@AnimatedVisibility
             val menuAccent = Color(menuTrack.accentColorArgb)
