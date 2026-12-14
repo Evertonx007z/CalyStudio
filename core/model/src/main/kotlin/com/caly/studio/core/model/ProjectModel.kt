@@ -63,15 +63,21 @@ data class BezierEasing(
     val x2: Float = 0.0f,
     val y2: Float = 1.0f
 ) {
+    val isHold: Boolean
+        get() = x1 < 0f
+
     fun evaluate(fraction: Float): Float {
         val t = fraction.coerceIn(0f, 1f)
         if (t <= 0f) return 0f
         if (t >= 1f) return 1f
+        if (isHold) return 0f
+        val cx1 = x1.coerceIn(0f, 1f)
+        val cx2 = x2.coerceIn(0f, 1f)
         var u = t
         repeat(8) {
-            val x = sampleCurve(u, x1, x2) - t
+            val x = sampleCurve(u, cx1, cx2) - t
             if (abs(x) < 1e-4f) return sampleCurve(u, y1, y2)
-            val d = sampleDerivative(u, x1, x2)
+            val d = sampleDerivative(u, cx1, cx2)
             if (abs(d) < 1e-5f) return sampleCurve(u, y1, y2)
             u = (u - x / d).coerceIn(0f, 1f)
         }
@@ -90,6 +96,12 @@ data class BezierEasing(
 
     companion object {
         val LINEAR = BezierEasing(0f, 0f, 1f, 1f)
+        val EASE_OUT = BezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+        val EASE_IN = BezierEasing(0.70f, 0.0f, 0.84f, 0.0f)
+        val EASE_IN_OUT = BezierEasing(0.45f, 0.0f, 0.55f, 1.0f)
+        val SNAPPY = BezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
+        val OVERSHOOT = BezierEasing(0.34f, 1.45f, 0.44f, 1.0f)
+        val HOLD = BezierEasing(-1f, 0f, 0f, 0f)
         val EXPRESSIVE = BezierEasing(0.38f, 1.21f, 0.22f, 1.0f)
         val EMPHASIZED = BezierEasing(0.2f, 0f, 0f, 1f)
     }
@@ -105,7 +117,9 @@ enum class AnimatableProperty {
     VOLUME,
     EXPOSURE,
     CONTRAST,
-    SATURATION
+    SATURATION,
+    TEMPERATURE,
+    VIGNETTE
 }
 
 @Serializable
@@ -268,6 +282,126 @@ data class Clip(
 
     val endPositionMs: Long
         get() = startPositionMs + timelineDurationMs
+
+    val hasAnyKeyframes: Boolean
+        get() = keyframes.any { it.keyframes.isNotEmpty() }
+
+    val hasTransformKeyframes: Boolean
+        get() = keyframes.any {
+            it.keyframes.isNotEmpty() && (
+                it.property == AnimatableProperty.SCALE ||
+                    it.property == AnimatableProperty.POS_X ||
+                    it.property == AnimatableProperty.POS_Y ||
+                    it.property == AnimatableProperty.ROTATION ||
+                    it.property == AnimatableProperty.OPACITY
+                )
+        }
+
+    val hasColorKeyframes: Boolean
+        get() = keyframes.any {
+            it.keyframes.isNotEmpty() && (
+                it.property == AnimatableProperty.EXPOSURE ||
+                    it.property == AnimatableProperty.CONTRAST ||
+                    it.property == AnimatableProperty.SATURATION ||
+                    it.property == AnimatableProperty.TEMPERATURE ||
+                    it.property == AnimatableProperty.VIGNETTE
+                )
+        }
+
+    val hasVolumeKeyframes: Boolean
+        get() = keyframes.any { it.property == AnimatableProperty.VOLUME && it.keyframes.isNotEmpty() }
+
+    fun basePropertyValue(property: AnimatableProperty): Float = when (property) {
+        AnimatableProperty.SCALE -> transform.scale
+        AnimatableProperty.POS_X -> transform.translationX
+        AnimatableProperty.POS_Y -> transform.translationY
+        AnimatableProperty.ROTATION -> transform.rotationDegrees
+        AnimatableProperty.OPACITY -> transform.opacity
+        AnimatableProperty.VOLUME -> volume
+        AnimatableProperty.EXPOSURE -> colorGrade.exposure
+        AnimatableProperty.CONTRAST -> colorGrade.contrast
+        AnimatableProperty.SATURATION -> colorGrade.saturation
+        AnimatableProperty.TEMPERATURE -> colorGrade.temperature
+        AnimatableProperty.VIGNETTE -> colorGrade.vignette
+    }
+
+    fun evaluatePropertyAt(property: AnimatableProperty, localTimelineMs: Long): Float {
+        val base = basePropertyValue(property)
+        val track = keyframes.firstOrNull { it.property == property } ?: return base
+        return track.evaluate(localTimelineMs, base)
+    }
+
+    fun evaluateTransformAt(localTimelineMs: Long): ClipTransform {
+        if (!hasTransformKeyframes) return transform
+        return transform.copy(
+            scale = evaluatePropertyAt(AnimatableProperty.SCALE, localTimelineMs).coerceIn(0.15f, 4f),
+            translationX = evaluatePropertyAt(AnimatableProperty.POS_X, localTimelineMs).coerceIn(-1.5f, 1.5f),
+            translationY = evaluatePropertyAt(AnimatableProperty.POS_Y, localTimelineMs).coerceIn(-1.5f, 1.5f),
+            rotationDegrees = evaluatePropertyAt(AnimatableProperty.ROTATION, localTimelineMs),
+            opacity = evaluatePropertyAt(AnimatableProperty.OPACITY, localTimelineMs).coerceIn(0f, 1f)
+        )
+    }
+
+    fun evaluateColorGradeAt(localTimelineMs: Long): ClipColorGrade {
+        if (!hasColorKeyframes) return colorGrade
+        return colorGrade.copy(
+            exposure = evaluatePropertyAt(AnimatableProperty.EXPOSURE, localTimelineMs).coerceIn(-1f, 1f),
+            contrast = evaluatePropertyAt(AnimatableProperty.CONTRAST, localTimelineMs).coerceIn(-1f, 1f),
+            saturation = evaluatePropertyAt(AnimatableProperty.SATURATION, localTimelineMs).coerceIn(-1f, 1f),
+            temperature = evaluatePropertyAt(AnimatableProperty.TEMPERATURE, localTimelineMs).coerceIn(-1f, 1f),
+            vignette = evaluatePropertyAt(AnimatableProperty.VIGNETTE, localTimelineMs).coerceIn(0f, 1f)
+        )
+    }
+
+    fun evaluateVolumeAt(localTimelineMs: Long): Float {
+        if (!hasVolumeKeyframes) return volume
+        return evaluatePropertyAt(AnimatableProperty.VOLUME, localTimelineMs).coerceIn(0f, 2f)
+    }
+
+    fun allKeyframeTimestampsMs(properties: Set<AnimatableProperty>? = null): List<Long> {
+        val raw = keyframes
+            .asSequence()
+            .filter { properties == null || it.property in properties }
+            .flatMap { it.keyframes.asSequence() }
+            .map { it.timeOffsetMs }
+            .sorted()
+            .toList()
+        if (raw.isEmpty()) return emptyList()
+        val merged = mutableListOf(raw.first())
+        for (i in 1 until raw.size) {
+            if (raw[i] - merged.last() > 35L) {
+                merged += raw[i]
+            }
+        }
+        return merged
+    }
+
+    fun hasKeyframeAt(
+        localTimelineMs: Long,
+        toleranceMs: Long = 55L,
+        properties: Set<AnimatableProperty>? = null
+    ): Boolean = keyframes.any { track ->
+        (properties == null || track.property in properties) &&
+            track.keyframes.any { abs(it.timeOffsetMs - localTimelineMs) <= toleranceMs }
+    }
+
+    fun activeSegmentEasingAt(
+        localTimelineMs: Long,
+        properties: Set<AnimatableProperty>? = null
+    ): BezierEasing {
+        val matchingTracks = keyframes.filter {
+            (properties == null || it.property in properties) && it.keyframes.isNotEmpty()
+        }
+        for (track in matchingTracks) {
+            val sorted = track.keyframes.sortedBy { it.timeOffsetMs }
+            val exact = sorted.firstOrNull { abs(it.timeOffsetMs - localTimelineMs) <= 55L }
+            if (exact != null) return exact.easing
+            val prev = sorted.lastOrNull { it.timeOffsetMs <= localTimelineMs }
+            if (prev != null) return prev.easing
+            return sorted.first().easing
+        }
+        return BezierEasing.EASE_IN_OUT
+    }
 }
 
 @Serializable

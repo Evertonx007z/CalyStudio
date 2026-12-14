@@ -1,9 +1,13 @@
 package com.caly.studio.core.timeline
 
+import com.caly.studio.core.model.AnimatableProperty
 import com.caly.studio.core.model.AspectRatio
+import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ExportSettings
+import com.caly.studio.core.model.Keyframe
+import com.caly.studio.core.model.KeyframeTrack
 import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.Track
 import com.caly.studio.core.model.TrackType
@@ -122,13 +126,16 @@ object TimelineEngine {
         val splitSourceMs = (clip.trimStartMs + splitSourceDelta)
             .coerceIn(clip.trimStartMs + 50L, clip.trimEndMs - 50L)
 
+        val (leftKeyframes, rightKeyframes) = partitionKeyframesOnSplit(clip, leftTimelineDuration)
         val leftClip = clip.copy(
-            trimEndMs = splitSourceMs
+            trimEndMs = splitSourceMs,
+            keyframes = leftKeyframes
         )
         val rightClip = clip.copy(
             id = "clip_${UUID.randomUUID().toString().take(8)}",
             startPositionMs = leftClip.endPositionMs,
-            trimStartMs = splitSourceMs
+            trimStartMs = splitSourceMs,
+            keyframes = rightKeyframes
         )
 
         val updatedTracks = project.tracks.map { t ->
@@ -473,6 +480,223 @@ object TimelineEngine {
         if (clipId == null) return null
         return project.tracks.asSequence().flatMap { it.clips.asSequence() }.firstOrNull { it.id == clipId }
     }
+
+    fun upsertKeyframes(
+        project: CalyProject,
+        clipId: String,
+        localTimeMs: Long,
+        values: Map<AnimatableProperty, Float>,
+        easing: BezierEasing? = null
+    ): CalyProject {
+        if (values.isEmpty()) return project
+        return updateClip(project, clipId) { clip ->
+            upsertKeyframesOnClip(clip, localTimeMs, values, easing)
+        }
+    }
+
+    fun upsertKeyframesOnClip(
+        clip: Clip,
+        localTimeMs: Long,
+        values: Map<AnimatableProperty, Float>,
+        easing: BezierEasing? = null
+    ): Clip {
+        if (values.isEmpty()) return clip
+        val clampedTime = localTimeMs.coerceIn(0L, clip.timelineDurationMs)
+        val byProp = clip.keyframes.associateBy { it.property }.toMutableMap()
+        values.forEach { (prop, value) ->
+            val existingTrack = byProp[prop]
+            val list = existingTrack?.keyframes?.toMutableList() ?: mutableListOf()
+            val nearIdx = list.indexOfFirst { abs(it.timeOffsetMs - clampedTime) <= KEYFRAME_MERGE_TOLERANCE_MS }
+            if (nearIdx >= 0) {
+                val prev = list[nearIdx]
+                list[nearIdx] = prev.copy(
+                    timeOffsetMs = clampedTime,
+                    value = value,
+                    easing = easing ?: prev.easing
+                )
+            } else {
+                val inheritedEasing = easing ?: clip.activeSegmentEasingAt(clampedTime, setOf(prop))
+                list += Keyframe(
+                    timeOffsetMs = clampedTime,
+                    value = value,
+                    easing = inheritedEasing
+                )
+            }
+            byProp[prop] = KeyframeTrack(
+                property = prop,
+                keyframes = list.sortedBy { it.timeOffsetMs }
+            )
+        }
+        return clip.copy(keyframes = byProp.values.filter { it.keyframes.isNotEmpty() })
+    }
+
+    fun toggleKeyframesAt(
+        project: CalyProject,
+        clipId: String,
+        localTimeMs: Long,
+        properties: Set<AnimatableProperty>,
+        defaultEasing: BezierEasing = BezierEasing.EASE_IN_OUT
+    ): CalyProject {
+        if (properties.isEmpty()) return project
+        return updateClip(project, clipId) { clip ->
+            val clampedTime = localTimeMs.coerceIn(0L, clip.timelineDurationMs)
+            if (clip.hasKeyframeAt(clampedTime, KEYFRAME_MERGE_TOLERANCE_MS, properties)) {
+                deleteKeyframesOnClip(clip, clampedTime, properties)
+            } else {
+                val captured = properties.associateWith { prop ->
+                    clip.evaluatePropertyAt(prop, clampedTime)
+                }
+                upsertKeyframesOnClip(clip, clampedTime, captured, defaultEasing)
+            }
+        }
+    }
+
+    fun deleteKeyframesAt(
+        project: CalyProject,
+        clipId: String,
+        localTimeMs: Long,
+        properties: Set<AnimatableProperty>? = null
+    ): CalyProject = updateClip(project, clipId) { clip ->
+        deleteKeyframesOnClip(clip, localTimeMs, properties)
+    }
+
+    fun updateSegmentEasing(
+        project: CalyProject,
+        clipId: String,
+        localTimeMs: Long,
+        easing: BezierEasing,
+        properties: Set<AnimatableProperty>? = null
+    ): CalyProject = updateClip(project, clipId) { clip ->
+        val clampedTime = localTimeMs.coerceIn(0L, clip.timelineDurationMs)
+        val updatedTracks = clip.keyframes.map { track ->
+            if (properties != null && track.property !in properties) return@map track
+            if (track.keyframes.isEmpty()) return@map track
+            val sorted = track.keyframes.sortedBy { it.timeOffsetMs }.toMutableList()
+            val exactIdx = sorted.indexOfFirst { abs(it.timeOffsetMs - clampedTime) <= KEYFRAME_MERGE_TOLERANCE_MS }
+            val targetIdx = when {
+                exactIdx >= 0 -> exactIdx
+                else -> sorted.indexOfLast { it.timeOffsetMs <= clampedTime }.takeIf { it >= 0 } ?: 0
+            }
+            sorted[targetIdx] = sorted[targetIdx].copy(easing = easing)
+            track.copy(keyframes = sorted)
+        }
+        clip.copy(keyframes = updatedTracks)
+    }
+
+    fun clearKeyframes(
+        project: CalyProject,
+        clipId: String,
+        properties: Set<AnimatableProperty>? = null
+    ): CalyProject = updateClip(project, clipId) { clip ->
+        if (properties == null) {
+            clip.copy(keyframes = emptyList())
+        } else {
+            clip.copy(keyframes = clip.keyframes.filterNot { it.property in properties })
+        }
+    }
+
+    fun previousKeyframeMs(
+        clip: Clip,
+        localTimeMs: Long,
+        properties: Set<AnimatableProperty>? = null
+    ): Long? {
+        val all = clip.allKeyframeTimestampsMs(properties)
+        return all.lastOrNull { it < localTimeMs - KEYFRAME_MERGE_TOLERANCE_MS }
+    }
+
+    fun nextKeyframeMs(
+        clip: Clip,
+        localTimeMs: Long,
+        properties: Set<AnimatableProperty>? = null
+    ): Long? {
+        val all = clip.allKeyframeTimestampsMs(properties)
+        return all.firstOrNull { it > localTimeMs + KEYFRAME_MERGE_TOLERANCE_MS }
+    }
+
+    fun syncAutoKeyframes(
+        previous: Clip,
+        updated: Clip,
+        localTimeMs: Long
+    ): Clip {
+        if (!previous.hasAnyKeyframes) return updated
+        val toUpsert = mutableMapOf<AnimatableProperty, Float>()
+        fun checkProp(prop: AnimatableProperty, prevVal: Float, nextVal: Float) {
+            val hasTrack = previous.keyframes.any { it.property == prop && it.keyframes.isNotEmpty() }
+            if (hasTrack && abs(prevVal - nextVal) > 1e-4f) {
+                toUpsert[prop] = nextVal
+            }
+        }
+        val prevT = previous.evaluateTransformAt(localTimeMs)
+        val nextT = updated.transform
+        checkProp(AnimatableProperty.SCALE, prevT.scale, nextT.scale)
+        checkProp(AnimatableProperty.POS_X, prevT.translationX, nextT.translationX)
+        checkProp(AnimatableProperty.POS_Y, prevT.translationY, nextT.translationY)
+        checkProp(AnimatableProperty.ROTATION, prevT.rotationDegrees, nextT.rotationDegrees)
+        checkProp(AnimatableProperty.OPACITY, prevT.opacity, nextT.opacity)
+
+        val prevC = previous.evaluateColorGradeAt(localTimeMs)
+        val nextC = updated.colorGrade
+        checkProp(AnimatableProperty.EXPOSURE, prevC.exposure, nextC.exposure)
+        checkProp(AnimatableProperty.CONTRAST, prevC.contrast, nextC.contrast)
+        checkProp(AnimatableProperty.SATURATION, prevC.saturation, nextC.saturation)
+        checkProp(AnimatableProperty.TEMPERATURE, prevC.temperature, nextC.temperature)
+        checkProp(AnimatableProperty.VIGNETTE, prevC.vignette, nextC.vignette)
+
+        val prevVol = previous.evaluateVolumeAt(localTimeMs)
+        checkProp(AnimatableProperty.VOLUME, prevVol, updated.volume)
+
+        return if (toUpsert.isEmpty()) updated else upsertKeyframesOnClip(updated, localTimeMs, toUpsert)
+    }
+
+    private fun deleteKeyframesOnClip(
+        clip: Clip,
+        localTimeMs: Long,
+        properties: Set<AnimatableProperty>?
+    ): Clip {
+        val clampedTime = localTimeMs.coerceIn(0L, clip.timelineDurationMs)
+        val updatedTracks = clip.keyframes.mapNotNull { track ->
+            if (properties != null && track.property !in properties) return@mapNotNull track
+            val filtered = track.keyframes.filterNot { abs(it.timeOffsetMs - clampedTime) <= KEYFRAME_MERGE_TOLERANCE_MS }
+            if (filtered.isEmpty()) null else track.copy(keyframes = filtered)
+        }
+        return clip.copy(keyframes = updatedTracks)
+    }
+
+    private fun partitionKeyframesOnSplit(
+        clip: Clip,
+        splitLocalMs: Long
+    ): Pair<List<KeyframeTrack>, List<KeyframeTrack>> {
+        if (!clip.hasAnyKeyframes) return emptyList<KeyframeTrack>() to emptyList()
+        val leftTracks = mutableListOf<KeyframeTrack>()
+        val rightTracks = mutableListOf<KeyframeTrack>()
+        clip.keyframes.forEach { track ->
+            val sorted = track.keyframes.sortedBy { it.timeOffsetMs }
+            if (sorted.isEmpty()) return@forEach
+            val leftKfs = sorted.filter { it.timeOffsetMs < splitLocalMs }.toMutableList()
+            val rightKfs = sorted
+                .filter { it.timeOffsetMs >= splitLocalMs }
+                .map { it.copy(timeOffsetMs = (it.timeOffsetMs - splitLocalMs).coerceAtLeast(0L)) }
+                .toMutableList()
+
+            val crossesSplit = sorted.first().timeOffsetMs < splitLocalMs && sorted.last().timeOffsetMs > splitLocalMs
+            if (crossesSplit) {
+                val boundaryVal = track.evaluate(splitLocalMs, clip.basePropertyValue(track.property))
+                val prevKf = sorted.lastOrNull { it.timeOffsetMs <= splitLocalMs }
+                val boundaryEasing = prevKf?.easing ?: BezierEasing.EASE_IN_OUT
+                if (leftKfs.none { abs(it.timeOffsetMs - splitLocalMs) <= 20L }) {
+                    leftKfs += Keyframe(splitLocalMs, boundaryVal, boundaryEasing)
+                }
+                if (rightKfs.none { it.timeOffsetMs <= 20L }) {
+                    rightKfs.add(0, Keyframe(0L, boundaryVal, boundaryEasing))
+                }
+            }
+            if (leftKfs.isNotEmpty()) leftTracks += track.copy(keyframes = leftKfs.sortedBy { it.timeOffsetMs })
+            if (rightKfs.isNotEmpty()) rightTracks += track.copy(keyframes = rightKfs.sortedBy { it.timeOffsetMs })
+        }
+        return leftTracks to rightTracks
+    }
+
+    private const val KEYFRAME_MERGE_TOLERANCE_MS = 55L
 
     fun compatibleTrackTypes(kind: MediaKind): List<TrackType> = when (kind) {
         MediaKind.VIDEO -> listOf(TrackType.VIDEO, TrackType.OVERLAY)

@@ -1,5 +1,6 @@
 package com.caly.studio.core.timeline
 
+import com.caly.studio.core.model.AnimatableProperty
 import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.CalyProjectSerializer
@@ -147,5 +148,49 @@ class TimelineEngineTest {
         assertEquals(0, replacedProj.tracks.first().clips.size)
         assertEquals(1, replacedProj.tracks.first { it.id == audioTrackId }.clips.size)
         assertEquals(500L, replacedClip?.startPositionMs)
+    }
+
+    @Test
+    fun keyframesSupportHoldOvershootAutoSyncAndSplit() {
+        var project = sampleProject()
+        project = TimelineEngine.addClip(project, sampleClip("k1", 0L, 4_000L))
+
+        project = TimelineEngine.upsertKeyframes(
+            project = project,
+            clipId = "k1",
+            localTimeMs = 0L,
+            values = mapOf(AnimatableProperty.SCALE to 1f),
+            easing = BezierEasing.OVERSHOOT
+        )
+        project = TimelineEngine.upsertKeyframes(
+            project = project,
+            clipId = "k1",
+            localTimeMs = 2_000L,
+            values = mapOf(AnimatableProperty.SCALE to 2f),
+            easing = BezierEasing.HOLD
+        )
+        project = TimelineEngine.upsertKeyframes(
+            project = project,
+            clipId = "k1",
+            localTimeMs = 4_000L,
+            values = mapOf(AnimatableProperty.SCALE to 1f)
+        )
+
+        val clip = TimelineEngine.findClip(project, "k1")!!
+        val midOvershoot = clip.evaluateTransformAt(1_200L).scale
+        assertTrue(midOvershoot > 1.5f)
+        assertEquals(2f, clip.evaluateTransformAt(3_500L).scale, 0.001f)
+        assertEquals(1f, clip.evaluateTransformAt(4_000L).scale, 0.001f)
+
+        val splitProject = TimelineEngine.splitClip(project, "k1", 1_000L)
+        val clips = splitProject.tracks.first().clips
+        assertEquals(2, clips.size)
+        assertTrue(clips[0].hasTransformKeyframes)
+        assertTrue(clips[1].hasTransformKeyframes)
+        assertEquals(
+            clips[0].evaluateTransformAt(1_000L).scale,
+            clips[1].evaluateTransformAt(0L).scale,
+            0.02f
+        )
     }
 }
