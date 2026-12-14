@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
                     composable("editor") {
                         EditorScreen(
                             uiState = editorState,
+                            playheadMsFlow = vm.playheadMs,
                             exoPlayer = vm.previewPlayer,
                             overlayPlayer = vm.overlayPlayer,
                             audioPlayer = vm.audioTrackPlayer,

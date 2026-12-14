@@ -128,12 +128,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,6 +159,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.caly.studio.EditorUiState
@@ -178,6 +182,8 @@ import com.caly.studio.engine.media.ExportUiState
 import com.caly.studio.engine.media.HardwareProfileDetector
 import com.caly.studio.engine.shaders.CalyEffectFactory
 import com.caly.studio.ui.home.formatTimecodeShort
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -185,6 +191,7 @@ import kotlinx.coroutines.isActive
 @Composable
 fun EditorScreen(
     uiState: EditorUiState,
+    playheadMsFlow: StateFlow<Long>,
     exoPlayer: ExoPlayer,
     overlayPlayer: ExoPlayer,
     audioPlayer: ExoPlayer,
@@ -311,16 +318,23 @@ fun EditorScreen(
         }
     }
 
-    val activeBaseClip = remember(project, uiState.playheadMs, uiState.isPlaying) {
-        findActiveBaseVideoClip(project, uiState.playheadMs, uiState.isPlaying)
+    val playheadState = remember { mutableLongStateOf(playheadMsFlow.value) }
+    LaunchedEffect(playheadMsFlow) {
+        playheadMsFlow.collect { playheadState.longValue = it }
+    }
+    val playheadProvider: () -> Long = remember(playheadState) { { playheadState.longValue } }
+    var isTimelineScrubbing by remember { mutableStateOf(false) }
+
+    val activeBaseClip by remember(project, uiState.isPlaying) {
+        derivedStateOf { findActiveBaseVideoClip(project, playheadState.longValue, uiState.isPlaying) }
     }
 
-    val activeOverlayClip = remember(project, uiState.playheadMs, uiState.isPlaying) {
-        findActiveOverlayClip(project, uiState.playheadMs, uiState.isPlaying)
+    val activeOverlayClip by remember(project, uiState.isPlaying) {
+        derivedStateOf { findActiveOverlayClip(project, playheadState.longValue, uiState.isPlaying) }
     }
 
-    val activeAudioClip = remember(project, uiState.playheadMs, uiState.isPlaying) {
-        findActiveAudioClip(project, uiState.playheadMs, uiState.isPlaying)
+    val activeAudioClip by remember(project, uiState.isPlaying) {
+        derivedStateOf { findActiveAudioClip(project, playheadState.longValue, uiState.isPlaying) }
     }
 
     val activeVideoClip = activeBaseClip ?: activeOverlayClip
@@ -329,7 +343,6 @@ fun EditorScreen(
     val latestActiveClip by rememberUpdatedState(activeBaseClip)
     val latestActiveOverlayClip by rememberUpdatedState(activeOverlayClip)
     val latestActiveAudioClip by rememberUpdatedState(activeAudioClip)
-    val latestPlayheadMs by rememberUpdatedState(uiState.playheadMs)
     val latestIsPlaying by rememberUpdatedState(uiState.isPlaying)
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnPlaybackSeek by rememberUpdatedState(onPlaybackSeek)
@@ -357,7 +370,7 @@ fun EditorScreen(
                         .build()
                 )
                 .build()
-            val localOffsetMs = ((latestPlayheadMs - clip.startPositionMs) * clip.speed)
+            val localOffsetMs = ((playheadState.longValue - clip.startPositionMs) * clip.speed)
                 .toLong()
                 .coerceIn(0L, clip.sourceSpanMs)
             player.setMediaItem(mediaItem, localOffsetMs)
@@ -386,7 +399,7 @@ fun EditorScreen(
         if (!playerAttached) return@LaunchedEffect
         val clip = activeBaseClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (playheadState.longValue - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val evalVol = clip.evaluateVolumeAt(localMs)
         exoPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
     }
@@ -412,7 +425,7 @@ fun EditorScreen(
                         .build()
                 )
                 .build()
-            val localOffsetMs = ((latestPlayheadMs - clip.startPositionMs) * clip.speed)
+            val localOffsetMs = ((playheadState.longValue - clip.startPositionMs) * clip.speed)
                 .toLong()
                 .coerceIn(0L, clip.sourceSpanMs)
             overlayPlayer.setMediaItem(mediaItem, localOffsetMs)
@@ -441,7 +454,7 @@ fun EditorScreen(
         if (!playerAttached) return@LaunchedEffect
         val clip = activeOverlayClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (playheadState.longValue - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val evalVol = clip.evaluateVolumeAt(localMs)
         overlayPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
     }
@@ -467,7 +480,7 @@ fun EditorScreen(
                         .build()
                 )
                 .build()
-            val localOffsetMs = ((latestPlayheadMs - clip.startPositionMs) * clip.speed)
+            val localOffsetMs = ((playheadState.longValue - clip.startPositionMs) * clip.speed)
                 .toLong()
                 .coerceIn(0L, clip.sourceSpanMs)
             audioPlayer.setMediaItem(mediaItem, localOffsetMs)
@@ -501,7 +514,7 @@ fun EditorScreen(
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
         val cfg = clip.audioConfig
         val muted = clip.isMuted || parentMuted
-        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (playheadState.longValue - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val evalVol = clip.evaluateVolumeAt(localMs)
         liveAudioDsp.updateParameters(
             bassDb = cfg.bassDb,
@@ -518,9 +531,12 @@ fun EditorScreen(
         if (!playerAttached) return@LaunchedEffect
         val player = exoPlayer
         if (uiState.isPlaying) {
+            player.setSeekParameters(SeekParameters.EXACT)
+            overlayPlayer.setSeekParameters(SeekParameters.EXACT)
             val totalDur = latestProject.totalDurationMs
-            var clockMs = latestPlayheadMs.toDouble()
-            if (totalDur > 0L && latestPlayheadMs >= totalDur - 40L) {
+            val startPlayhead = playheadState.longValue
+            var clockMs = startPlayhead.toDouble()
+            if (totalDur > 0L && startPlayhead >= totalDur - 40L) {
                 clockMs = 0.0
                 latestOnSeek(0L)
                 player.seekTo(0L)
@@ -529,7 +545,7 @@ fun EditorScreen(
             } else {
                 val aClip = latestActiveAudioClip
                 if (aClip != null) {
-                    val audioLocal = ((latestPlayheadMs - aClip.startPositionMs) * aClip.speed)
+                    val audioLocal = ((startPlayhead - aClip.startPositionMs) * aClip.speed)
                         .toLong()
                         .coerceIn(0L, aClip.sourceSpanMs)
                     audioPlayer.seekTo(audioLocal)
@@ -689,57 +705,82 @@ fun EditorScreen(
         }
     }
 
-    val lastScrubSeekNs = remember { longArrayOf(0L) }
-    LaunchedEffect(
-        if (uiState.isPlaying) -1L else uiState.playheadMs,
-        uiState.isPlaying,
-        activeBaseClip?.id,
-        activeOverlayClip?.id,
-        activeAudioClip?.id,
-        playerAttached
-    ) {
+    LaunchedEffect(playerAttached, uiState.isPlaying) {
         if (!playerAttached || uiState.isPlaying) return@LaunchedEffect
-        val nowNs = System.nanoTime()
-        if (nowNs - lastScrubSeekNs[0] < 32_000_000L) {
-            kotlinx.coroutines.delay(32L)
-        }
-        lastScrubSeekNs[0] = System.nanoTime()
-        val player = exoPlayer
-        if (activeBaseClip != null && activeBaseClip.kind != MediaKind.IMAGE) {
-            val localOffset = ((uiState.playheadMs - activeBaseClip.startPositionMs) * activeBaseClip.speed)
-                .toLong()
-                .coerceIn(0L, activeBaseClip.sourceSpanMs)
-            player.seekTo(localOffset)
-            if (activeBaseClip.hasVolumeKeyframes) {
-                val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == activeBaseClip.id } }?.isMuted ?: false
-                val localMs = (uiState.playheadMs - activeBaseClip.startPositionMs).coerceIn(0L, activeBaseClip.timelineDurationMs)
-                player.volume = if (activeBaseClip.isMuted || parentMuted) 0f else activeBaseClip.evaluateVolumeAt(localMs).coerceIn(0f, 1f)
+        var lastScrubSeekNs = 0L
+        var usingFastSeek = false
+        snapshotFlow { playheadState.longValue to isTimelineScrubbing }
+            .distinctUntilChanged()
+            .collect { (posMs, scrubbing) ->
+                val proj = latestProject
+                val bClip = latestActiveClip
+                val oClip = latestActiveOverlayClip
+                val aClip = latestActiveAudioClip
+                if (scrubbing) {
+                    if (!usingFastSeek) {
+                        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                        overlayPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                        usingFastSeek = true
+                    }
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastScrubSeekNs < 65_000_000L) return@collect
+                    lastScrubSeekNs = nowNs
+                    if (bClip != null && bClip.kind != MediaKind.IMAGE) {
+                        val localOffset = ((posMs - bClip.startPositionMs) * bClip.speed)
+                            .toLong()
+                            .coerceIn(0L, bClip.sourceSpanMs)
+                        exoPlayer.seekTo(localOffset)
+                    }
+                    if (oClip != null && oClip.kind != MediaKind.IMAGE) {
+                        val localOffset = ((posMs - oClip.startPositionMs) * oClip.speed)
+                            .toLong()
+                            .coerceIn(0L, oClip.sourceSpanMs)
+                        overlayPlayer.seekTo(localOffset)
+                    }
+                } else {
+                    if (usingFastSeek) {
+                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                        overlayPlayer.setSeekParameters(SeekParameters.EXACT)
+                        usingFastSeek = false
+                    }
+                    lastScrubSeekNs = System.nanoTime()
+                    if (bClip != null && bClip.kind != MediaKind.IMAGE) {
+                        val localOffset = ((posMs - bClip.startPositionMs) * bClip.speed)
+                            .toLong()
+                            .coerceIn(0L, bClip.sourceSpanMs)
+                        exoPlayer.seekTo(localOffset)
+                        if (bClip.hasVolumeKeyframes) {
+                            val parentMuted = proj.tracks.firstOrNull { t -> t.clips.any { it.id == bClip.id } }?.isMuted ?: false
+                            val localMs = (posMs - bClip.startPositionMs).coerceIn(0L, bClip.timelineDurationMs)
+                            exoPlayer.volume = if (bClip.isMuted || parentMuted) 0f else bClip.evaluateVolumeAt(localMs).coerceIn(0f, 1f)
+                        }
+                    }
+                    if (oClip != null && oClip.kind != MediaKind.IMAGE) {
+                        val localOffset = ((posMs - oClip.startPositionMs) * oClip.speed)
+                            .toLong()
+                            .coerceIn(0L, oClip.sourceSpanMs)
+                        overlayPlayer.seekTo(localOffset)
+                    }
+                    if (aClip != null) {
+                        val localOffset = ((posMs - aClip.startPositionMs) * aClip.speed)
+                            .toLong()
+                            .coerceIn(0L, aClip.sourceSpanMs)
+                        audioPlayer.seekTo(localOffset)
+                        val parentMuted = proj.tracks.firstOrNull { t -> t.clips.any { it.id == aClip.id } }?.isMuted ?: false
+                        val localMs = (posMs - aClip.startPositionMs).coerceIn(0L, aClip.timelineDurationMs)
+                        val cfg = aClip.audioConfig
+                        val muted = aClip.isMuted || parentMuted
+                        liveAudioDsp.updateParameters(
+                            bassDb = cfg.bassDb,
+                            midDb = cfg.midDb,
+                            trebleDb = cfg.trebleDb,
+                            pan = cfg.pan,
+                            gain = if (muted) 0f else aClip.evaluateVolumeAt(localMs)
+                        )
+                        audioPlayer.volume = if (muted) 0f else cfg.evaluateFadeEnvelope(localMs, aClip.timelineDurationMs)
+                    }
+                }
             }
-        }
-        if (activeOverlayClip != null && activeOverlayClip.kind != MediaKind.IMAGE) {
-            val localOffset = ((uiState.playheadMs - activeOverlayClip.startPositionMs) * activeOverlayClip.speed)
-                .toLong()
-                .coerceIn(0L, activeOverlayClip.sourceSpanMs)
-            overlayPlayer.seekTo(localOffset)
-        }
-        if (activeAudioClip != null) {
-            val localOffset = ((uiState.playheadMs - activeAudioClip.startPositionMs) * activeAudioClip.speed)
-                .toLong()
-                .coerceIn(0L, activeAudioClip.sourceSpanMs)
-            audioPlayer.seekTo(localOffset)
-            val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == activeAudioClip.id } }?.isMuted ?: false
-            val localMs = (uiState.playheadMs - activeAudioClip.startPositionMs).coerceIn(0L, activeAudioClip.timelineDurationMs)
-            val cfg = activeAudioClip.audioConfig
-            val muted = activeAudioClip.isMuted || parentMuted
-            liveAudioDsp.updateParameters(
-                bassDb = cfg.bassDb,
-                midDb = cfg.midDb,
-                trebleDb = cfg.trebleDb,
-                pan = cfg.pan,
-                gain = if (muted) 0f else activeAudioClip.evaluateVolumeAt(localMs)
-            )
-            audioPlayer.volume = if (muted) 0f else cfg.evaluateFadeEnvelope(localMs, activeAudioClip.timelineDurationMs)
-        }
     }
 
     Surface(
@@ -785,7 +826,7 @@ fun EditorScreen(
                             exoPlayer = if (playerAttached) exoPlayer else null,
                             overlayPlayer = if (playerAttached) overlayPlayer else null,
                             project = project,
-                            playheadMs = uiState.playheadMs,
+                            playheadMsProvider = playheadProvider,
                             baseClip = activeBaseClip,
                             overlayClip = activeOverlayClip,
                             manipulatedClip = manipClip,
@@ -813,7 +854,7 @@ fun EditorScreen(
                             } else {
                                 uiState.inspectorTab
                             },
-                            playheadMs = uiState.playheadMs,
+                            playheadMs = playheadState.longValue,
                             onUpdateClip = onUpdateClip,
                             onDetectBeats = onDetectBeats,
                             onClearBeats = onClearBeats,
@@ -847,7 +888,7 @@ fun EditorScreen(
                         exoPlayer = if (playerAttached) exoPlayer else null,
                         overlayPlayer = if (playerAttached) overlayPlayer else null,
                         project = project,
-                        playheadMs = uiState.playheadMs,
+                        playheadMsProvider = playheadProvider,
                         baseClip = activeBaseClip,
                         overlayClip = activeOverlayClip,
                         manipulatedClip = manipClip,
@@ -869,7 +910,7 @@ fun EditorScreen(
                 }
 
                 TransportStrip(
-                    playheadMs = uiState.playheadMs,
+                    playheadMsProvider = playheadProvider,
                     totalDurationMs = project.totalDurationMs,
                     isPlaying = uiState.isPlaying,
                     selectedClip = uiState.selectedClip,
@@ -880,7 +921,7 @@ fun EditorScreen(
                     onToggleKeyframe = {
                         val sel = uiState.selectedClip
                         if (sel != null) {
-                            val localMs = (uiState.playheadMs - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
+                            val localMs = (playheadState.longValue - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
                             val hadKf = sel.hasKeyframeAt(localMs)
                             onToggleKeyframe(null)
                             statusBannerText = if (hadKf) "Keyframe removido" else "Keyframe adicionado"
@@ -908,7 +949,7 @@ fun EditorScreen(
                 ) {
                     MultiTrackTimeline(
                         project = project,
-                        playheadMs = uiState.playheadMs,
+                        playheadMsProvider = playheadProvider,
                         externalSeekNonce = uiState.externalSeekNonce,
                         isPlaying = uiState.isPlaying,
                         selectedClipId = uiState.selectedClipId,
@@ -927,6 +968,7 @@ fun EditorScreen(
                         thumbnailStrips = uiState.thumbnailStrips,
                         waveforms = uiState.waveforms,
                         onScrubPlayhead = onScrub,
+                        onScrubActiveChange = { isTimelineScrubbing = it },
                         onSelectClip = onSelectClip,
                         onMoveClip = onMoveClip,
                         onTrimStart = onTrimStart,
@@ -983,7 +1025,7 @@ fun EditorScreen(
                             ClipInspectorPanel(
                                 clip = uiState.selectedClip,
                                 tab = uiState.inspectorTab,
-                                playheadMs = uiState.playheadMs,
+                                playheadMs = playheadState.longValue,
                                 onUpdateClip = onUpdateClip,
                                 onDetectBeats = onDetectBeats,
                                 onClearBeats = onClearBeats,
@@ -1462,7 +1504,7 @@ private fun PreviewStage(
     exoPlayer: ExoPlayer?,
     overlayPlayer: ExoPlayer?,
     project: CalyProject,
-    playheadMs: Long,
+    playheadMsProvider: () -> Long,
     baseClip: Clip?,
     overlayClip: Clip?,
     manipulatedClip: Clip?,
@@ -1497,7 +1539,7 @@ private fun PreviewStage(
             PreviewCanvasContent(
                 exoPlayer = exoPlayer,
                 overlayPlayer = overlayPlayer,
-                playheadMs = playheadMs,
+                playheadMsProvider = playheadMsProvider,
                 baseClip = baseClip,
                 overlayClip = overlayClip,
                 manipulatedClip = manipulatedClip,
@@ -1534,7 +1576,7 @@ private fun PreviewStage(
                 PreviewCanvasContent(
                     exoPlayer = exoPlayer,
                     overlayPlayer = overlayPlayer,
-                    playheadMs = playheadMs,
+                    playheadMsProvider = playheadMsProvider,
                     baseClip = baseClip,
                     overlayClip = overlayClip,
                     manipulatedClip = manipulatedClip,
@@ -1600,7 +1642,7 @@ private fun isPointInsideFittedClip(
 private fun PreviewCanvasContent(
     exoPlayer: ExoPlayer?,
     overlayPlayer: ExoPlayer?,
-    playheadMs: Long,
+    playheadMsProvider: () -> Long,
     baseClip: Clip?,
     overlayClip: Clip?,
     manipulatedClip: Clip?,
@@ -1628,7 +1670,6 @@ private fun PreviewCanvasContent(
     }
 
     val hitMarginPx = with(density) { 14.dp.toPx() }
-    val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val latestBaseClip by rememberUpdatedState(baseClip)
     val latestOverlayClip by rememberUpdatedState(overlayClip)
     val latestManipClip by rememberUpdatedState(manipulatedClip)
@@ -1638,7 +1679,7 @@ private fun PreviewCanvasContent(
 
     fun resolveHitClip(position: Offset): Clip? {
         val ov = latestOverlayClip
-        if (ov != null && isPointInsideFittedClip(position, ov, latestPlayheadMs, ratioForClip(ov), canvasSize, isOverlay = true, marginPx = hitMarginPx)) {
+        if (ov != null && isPointInsideFittedClip(position, ov, playheadMsProvider(), ratioForClip(ov), canvasSize, isOverlay = true, marginPx = hitMarginPx)) {
             return ov
         }
         return latestBaseClip ?: ov
@@ -1665,7 +1706,7 @@ private fun PreviewCanvasContent(
                         }
                         val resetScale = if (hit.id == latestOverlayClip?.id) 0.58f else 1f
                         latestOnTransform(hit.id, true) {
-                            val localMs = (latestPlayheadMs - it.startPositionMs).coerceIn(0L, it.timelineDurationMs)
+                            val localMs = (playheadMsProvider() - it.startPositionMs).coerceIn(0L, it.timelineDurationMs)
                             it.copy(
                                 transform = it.evaluateTransformAt(localMs).copy(
                                     scale = resetScale,
@@ -1685,7 +1726,7 @@ private fun PreviewCanvasContent(
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     val targetClip = resolveHitClip(firstDown.position) ?: latestManipClip ?: return@awaitEachGesture
                     val targetId = targetClip.id
-                    val startLocalMs = (latestPlayheadMs - targetClip.startPositionMs).coerceIn(0L, targetClip.timelineDurationMs)
+                    val startLocalMs = (playheadMsProvider() - targetClip.startPositionMs).coerceIn(0L, targetClip.timelineDurationMs)
                     val startTransform = targetClip.evaluateTransformAt(startLocalMs)
                     var rawScale = startTransform.scale
                     var rawRot = startTransform.rotationDegrees
@@ -1755,7 +1796,7 @@ private fun PreviewCanvasContent(
 
                                         didMutate = true
                                         latestOnTransform(targetId, false) {
-                                            val localMs = (latestPlayheadMs - it.startPositionMs).coerceIn(0L, it.timelineDurationMs)
+                                            val localMs = (playheadMsProvider() - it.startPositionMs).coerceIn(0L, it.timelineDurationMs)
                                             it.copy(
                                                 transform = it.evaluateTransformAt(localMs).copy(
                                                     scale = rawScale,
@@ -1788,7 +1829,7 @@ private fun PreviewCanvasContent(
         if (baseClip != null) {
             ClipPreviewLayer(
                 clip = baseClip,
-                playheadMs = playheadMs,
+                playheadMsProvider = playheadMsProvider,
                 player = exoPlayer,
                 canvasSize = canvasSize,
                 mediaRatio = ratioForClip(baseClip),
@@ -1801,7 +1842,7 @@ private fun PreviewCanvasContent(
         if (overlayClip != null) {
             ClipPreviewLayer(
                 clip = overlayClip,
-                playheadMs = playheadMs,
+                playheadMsProvider = playheadMsProvider,
                 player = overlayPlayer,
                 canvasSize = canvasSize,
                 mediaRatio = ratioForClip(overlayClip),
@@ -1815,7 +1856,7 @@ private fun PreviewCanvasContent(
             val isManipOverlay = manipulatedClip.id == overlayClip?.id
             InteractiveTransformHandlesOverlay(
                 clip = manipulatedClip,
-                playheadMs = playheadMs,
+                playheadMs = playheadMsProvider(),
                 canvasSize = canvasSize,
                 mediaRatio = ratioForClip(manipulatedClip),
                 isOverlay = isManipOverlay,
@@ -1869,7 +1910,7 @@ private fun PreviewCanvasContent(
 @Composable
 private fun ClipPreviewLayer(
     clip: Clip,
-    playheadMs: Long,
+    playheadMsProvider: () -> Long,
     player: ExoPlayer?,
     canvasSize: IntSize,
     mediaRatio: Float,
@@ -1879,9 +1920,13 @@ private fun ClipPreviewLayer(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
-    val transform = clip.evaluateTransformAt(localMs)
-    val grade = clip.evaluateColorGradeAt(localMs)
+    val localMs = if (clip.hasAnyKeyframes) {
+        (playheadMsProvider() - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    } else {
+        0L
+    }
+    val transform = if (clip.hasAnyKeyframes) clip.evaluateTransformAt(localMs) else clip.transform
+    val grade = if (clip.hasAnyKeyframes) clip.evaluateColorGradeAt(localMs) else clip.colorGrade
     val cw = canvasSize.width.coerceAtLeast(1).toFloat()
     val ch = canvasSize.height.coerceAtLeast(1).toFloat()
     val (fitW, fitH) = computeFittedMediaSize(
@@ -2248,7 +2293,7 @@ private fun InteractiveTransformHandlesOverlay(
 
 @Composable
 private fun TransportStrip(
-    playheadMs: Long,
+    playheadMsProvider: () -> Long,
     totalDurationMs: Long,
     isPlaying: Boolean,
     selectedClip: Clip?,
@@ -2281,12 +2326,9 @@ private fun TransportStrip(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text(
-            text = "${formatTimecodeShort(playheadMs)} / ${formatTimecodeShort(totalDurationMs)}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false,
+        TimecodeLabel(
+            playheadMsProvider = playheadMsProvider,
+            totalDurationMs = totalDurationMs,
             modifier = Modifier.align(Alignment.CenterStart)
         )
 
@@ -2349,12 +2391,9 @@ private fun TransportStrip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectedClip != null) {
-                val localMs = (playheadMs - selectedClip.startPositionMs).coerceIn(0L, selectedClip.timelineDurationMs)
-                val hasAtPlayhead = selectedClip.hasKeyframeAt(localMs)
-                val hasAny = selectedClip.hasAnyKeyframes
-                KeyframeQuickPill(
-                    active = hasAtPlayhead,
-                    clipHasKeyframes = hasAny,
+                KeyframeQuickPillSlot(
+                    selectedClip = selectedClip,
+                    playheadMsProvider = playheadMsProvider,
                     onClick = onToggleKeyframe
                 )
             }
@@ -2372,6 +2411,43 @@ private fun TransportStrip(
             )
         }
     }
+}
+
+@Composable
+private fun TimecodeLabel(
+    playheadMsProvider: () -> Long,
+    totalDurationMs: Long,
+    modifier: Modifier = Modifier
+) {
+    val formattedTotal = remember(totalDurationMs) { formatTimecodeShort(totalDurationMs) }
+    Text(
+        text = "${formatTimecodeShort(playheadMsProvider())} / $formattedTotal",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun KeyframeQuickPillSlot(
+    selectedClip: Clip,
+    playheadMsProvider: () -> Long,
+    onClick: () -> Unit
+) {
+    val hasAtPlayhead by remember(selectedClip) {
+        derivedStateOf {
+            val localMs = (playheadMsProvider() - selectedClip.startPositionMs)
+                .coerceIn(0L, selectedClip.timelineDurationMs)
+            selectedClip.hasKeyframeAt(localMs)
+        }
+    }
+    KeyframeQuickPill(
+        active = hasAtPlayhead,
+        clipHasKeyframes = selectedClip.hasAnyKeyframes,
+        onClick = onClick
+    )
 }
 
 @Composable

@@ -98,7 +98,6 @@ data class SmoothScrollRequest(
 data class EditorUiState(
     val project: CalyProject? = null,
     val selectedClipId: String? = null,
-    val playheadMs: Long = 0L,
     val externalSeekNonce: Long = 0L,
     val isPlaying: Boolean = false,
     val snapGuideMs: Long? = null,
@@ -144,6 +143,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _editorState = MutableStateFlow(EditorUiState())
     val editorState: StateFlow<EditorUiState> = _editorState.asStateFlow()
+
+    private val _playheadMs = MutableStateFlow(0L)
+    val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
 
     val previewPlayer: ExoPlayer by lazy {
         val attrs = AudioAttributes.Builder()
@@ -369,10 +371,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun setActiveProject(project: CalyProject, initialSelectionId: String? = null) {
         history = TimelineHistory(project)
         val firstClip = initialSelectionId ?: project.tracks.firstOrNull()?.clips?.firstOrNull()?.id
+        _playheadMs.value = 0L
         _editorState.value = EditorUiState(
             project = project,
             selectedClipId = firstClip,
-            playheadMs = 0L,
             isPlaying = false,
             canUndo = false,
             canRedo = false
@@ -450,7 +452,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (uris.isEmpty()) return
         val currentProject = _editorState.value.project ?: return
         val wasEmpty = currentProject.clipCount == 0
-        val currentPlayhead = _editorState.value.playheadMs
+        val currentPlayhead = _playheadMs.value
         viewModelScope.launch {
             var working = currentProject
             var firstAddedClip: Clip? = null
@@ -590,7 +592,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun splitAtPlayhead() {
         val state = _editorState.value
         val project = state.project ?: return
-        val playhead = state.playheadMs
+        val playhead = _playheadMs.value
         val targetClipId = state.selectedClipId?.takeIf { id ->
             val c = TimelineEngine.findClip(project, id)
             c != null && playhead > c.startPositionMs && playhead < c.endPositionMs
@@ -647,7 +649,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             clipId = clipId,
             targetTrackId = targetTrackId,
             desiredStartMs = desiredStartMs,
-            playheadMs = state.playheadMs,
+            playheadMs = _playheadMs.value,
             snapThresholdMs = snapThresholdMs
         )
         _editorState.value = _editorState.value.copy(
@@ -674,12 +676,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val clip = track?.clips?.firstOrNull { it.id == clipId }
         val next = TimelineEngine.deleteClip(project, clipId)
         val nextMax = next.totalDurationMs.coerceAtLeast(0L)
-        val needsPullBack = state.playheadMs > nextMax
-        val targetPlayhead = state.playheadMs.coerceAtMost(nextMax)
+        val currentPlayhead = _playheadMs.value
+        val needsPullBack = currentPlayhead > nextMax
+        val targetPlayhead = currentPlayhead.coerceAtMost(nextMax)
         commitProject(next, selectClipId = null)
+        _playheadMs.value = targetPlayhead
         _editorState.value = _editorState.value.copy(
             inspectorTab = InspectorTab.NONE,
-            playheadMs = targetPlayhead,
             smoothScrollRequest = if (needsPullBack) {
                 SmoothScrollRequest(id = System.nanoTime(), targetMs = targetPlayhead)
             } else {
@@ -769,7 +772,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _editorState.value
         val project = state.project ?: return
         val clipId = state.selectedClipId ?: return
-        val playhead = state.playheadMs
+        val playhead = _playheadMs.value
         val next = TimelineEngine.updateClip(project, clipId) { prev ->
             val localMs = (playhead - prev.startPositionMs).coerceIn(0L, prev.timelineDurationMs)
             val mutated = updater(prev)
@@ -803,7 +806,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _editorState.value
         val project = state.project ?: return
         val clip = state.selectedClip ?: return
-        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (_playheadMs.value - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val targetProps = properties ?: defaultKeyframePropertiesForCurrentContext(clip, state.inspectorTab)
         val next = TimelineEngine.toggleKeyframesAt(
             project = project,
@@ -822,7 +825,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _editorState.value
         val project = state.project ?: return
         val clip = state.selectedClip ?: return
-        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (_playheadMs.value - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val next = TimelineEngine.updateSegmentEasing(
             project = project,
             clipId = clip.id,
@@ -844,7 +847,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun jumpToPreviousKeyframe(properties: Set<AnimatableProperty>? = null) {
         val state = _editorState.value
         val clip = state.selectedClip ?: return
-        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (_playheadMs.value - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val prevLocal = TimelineEngine.previousKeyframeMs(clip, localMs, properties) ?: return
         val targetGlobal = (clip.startPositionMs + prevLocal).coerceAtLeast(0L)
         _editorState.value = _editorState.value.copy(
@@ -856,7 +859,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun jumpToNextKeyframe(properties: Set<AnimatableProperty>? = null) {
         val state = _editorState.value
         val clip = state.selectedClip ?: return
-        val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (_playheadMs.value - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val nextLocal = TimelineEngine.nextKeyframeMs(clip, localMs, properties) ?: return
         val targetGlobal = (clip.startPositionMs + nextLocal).coerceAtLeast(0L)
         _editorState.value = _editorState.value.copy(
@@ -910,27 +913,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val current = _editorState.value
         val maxDuration = (current.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
         val clamped = positionMs.coerceIn(0L, maxDuration)
-        if (clamped == current.playheadMs && !current.isPlaying) return
-        _editorState.value = current.copy(
-            playheadMs = clamped,
-            isPlaying = false
-        )
+        _playheadMs.value = clamped
+        if (current.isPlaying) {
+            _editorState.value = current.copy(isPlaying = false)
+        }
     }
 
     fun seekFromPlayback(positionMs: Long) {
         val current = _editorState.value
         if (!current.isPlaying) return
         val maxDuration = (current.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
-        _editorState.value = current.copy(
-            playheadMs = positionMs.coerceIn(0L, maxDuration)
-        )
+        _playheadMs.value = positionMs.coerceIn(0L, maxDuration)
     }
 
     fun seekTo(positionMs: Long) {
         val current = _editorState.value
         val maxDuration = (current.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
+        _playheadMs.value = positionMs.coerceIn(0L, maxDuration)
         _editorState.value = current.copy(
-            playheadMs = positionMs.coerceIn(0L, maxDuration),
             externalSeekNonce = current.externalSeekNonce + 1L
         )
     }
@@ -938,7 +938,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun stepFrame(direction: Int) {
         val fps = (_editorState.value.project?.frameRate ?: 30).coerceAtLeast(24)
         val frameMs = (1000L / fps).coerceAtLeast(16L)
-        seekTo(_editorState.value.playheadMs + direction * frameMs)
+        seekTo(_playheadMs.value + direction * frameMs)
     }
 
     fun setPlaying(playing: Boolean) {
@@ -979,11 +979,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun commitProject(next: CalyProject, selectClipId: String? = _editorState.value.selectedClipId) {
         val hist = history ?: TimelineHistory(next).also { history = it }
         val committed = hist.commit(next)
-        val prevPlayhead = _editorState.value.playheadMs
+        val prevPlayhead = _playheadMs.value
         val clampedPlayhead = prevPlayhead.coerceIn(0L, committed.totalDurationMs.coerceAtLeast(0L))
+        if (clampedPlayhead != prevPlayhead) {
+            _playheadMs.value = clampedPlayhead
+        }
         _editorState.value = _editorState.value.copy(
             project = committed,
-            playheadMs = clampedPlayhead,
             externalSeekNonce = if (clampedPlayhead != prevPlayhead) {
                 _editorState.value.externalSeekNonce + 1L
             } else {
@@ -1002,20 +1004,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun previewProjectEdit(next: CalyProject) {
         val hist = history ?: return
         hist.replaceCurrent(next)
-        val clampedPlayhead = _editorState.value.playheadMs.coerceIn(0L, next.totalDurationMs.coerceAtLeast(0L))
+        val prevPlayhead = _playheadMs.value
+        val clampedPlayhead = prevPlayhead.coerceIn(0L, next.totalDurationMs.coerceAtLeast(0L))
+        if (clampedPlayhead != prevPlayhead) {
+            _playheadMs.value = clampedPlayhead
+        }
         _editorState.value = _editorState.value.copy(
-            project = next,
-            playheadMs = clampedPlayhead
+            project = next
         )
     }
 
     private fun applyHistoryState(project: CalyProject) {
         val hist = history ?: return
-        val prevPlayhead = _editorState.value.playheadMs
+        val prevPlayhead = _playheadMs.value
         val clampedPlayhead = prevPlayhead.coerceIn(0L, project.totalDurationMs.coerceAtLeast(0L))
+        if (clampedPlayhead != prevPlayhead) {
+            _playheadMs.value = clampedPlayhead
+        }
         _editorState.value = _editorState.value.copy(
             project = project,
-            playheadMs = clampedPlayhead,
             externalSeekNonce = if (clampedPlayhead != prevPlayhead) {
                 _editorState.value.externalSeekNonce + 1L
             } else {

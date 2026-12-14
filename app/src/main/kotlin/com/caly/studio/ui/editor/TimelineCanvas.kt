@@ -1,6 +1,8 @@
 package com.caly.studio.ui.editor
 
 import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -88,9 +90,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import com.caly.studio.AudioMorphEffectEvent
 import com.caly.studio.DeleteEffectEvent
@@ -147,7 +152,7 @@ private class ClipDragController {
 @Composable
 fun MultiTrackTimeline(
     project: CalyProject,
-    playheadMs: Long,
+    playheadMsProvider: () -> Long,
     externalSeekNonce: Long,
     isPlaying: Boolean,
     selectedClipId: String?,
@@ -166,6 +171,7 @@ fun MultiTrackTimeline(
     thumbnailStrips: Map<String, List<Bitmap>>,
     waveforms: Map<String, FloatArray>,
     onScrubPlayhead: (Long) -> Unit,
+    onScrubActiveChange: (Boolean) -> Unit,
     onSelectClip: (String?) -> Unit,
     onMoveClip: (clipId: String, targetTrackId: String, newStartMs: Long, commit: Boolean) -> Unit,
     onTrimStart: (deltaMs: Long, commit: Boolean) -> Unit,
@@ -210,9 +216,10 @@ fun MultiTrackTimeline(
 
     val latestPlaying by rememberUpdatedState(isPlaying)
     val latestPps by rememberUpdatedState(pixelsPerSecond)
-    val latestPlayhead by rememberUpdatedState(playheadMs)
+    val latestPlayheadProvider by rememberUpdatedState(playheadMsProvider)
     val latestTotalDurationMs by rememberUpdatedState(totalDurationMs)
     val latestOnScrub by rememberUpdatedState(onScrubPlayhead)
+    val latestOnScrubActiveChange by rememberUpdatedState(onScrubActiveChange)
     val latestOnZoomChange by rememberUpdatedState(onZoomChange)
     val latestOnMoveClip by rememberUpdatedState(onMoveClip)
     val latestTracks by rememberUpdatedState(project.tracks)
@@ -228,21 +235,28 @@ fun MultiTrackTimeline(
             .distinctUntilChanged()
             .collect { (scrollPx, scrolling, maxScrollPx) ->
                 if (isProgrammaticScroll || dragController.activeClipId != null) {
-                    wasUserScrolling = false
+                    if (wasUserScrolling) {
+                        wasUserScrolling = false
+                        latestOnScrubActiveChange(false)
+                    }
                     return@collect
                 }
                 if (scrolling) {
-                    wasUserScrolling = true
+                    if (!wasUserScrolling) {
+                        wasUserScrolling = true
+                        latestOnScrubActiveChange(true)
+                    }
                     val ms = scrollPxToTimelineMs(scrollPx, maxScrollPx, latestPps, latestTotalDurationMs)
-                    if (ms != latestPlayhead || latestPlaying) {
+                    if (ms != latestPlayheadProvider() || latestPlaying) {
                         latestOnScrub(ms)
                     }
                 } else if (wasUserScrolling) {
                     wasUserScrolling = false
                     val ms = scrollPxToTimelineMs(scrollPx, maxScrollPx, latestPps, latestTotalDurationMs)
-                    if (ms != latestPlayhead) {
+                    if (ms != latestPlayheadProvider()) {
                         latestOnScrub(ms)
                     }
+                    latestOnScrubActiveChange(false)
                 }
             }
     }
@@ -267,27 +281,30 @@ fun MultiTrackTimeline(
         }
     }
 
-    LaunchedEffect(playheadMs, isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
-        if (dragController.activeClipId != null || smoothScrollRequest != null) return@LaunchedEffect
-        if (hScroll.isScrollInProgress) return@LaunchedEffect
-        val maxScroll = hScroll.maxValue.coerceAtLeast(0)
-        val targetPx = ((playheadMs / 1000f) * latestPps).roundToInt().coerceIn(0, maxScroll)
-        if (abs(hScroll.value - targetPx) >= 1) {
-            isProgrammaticScroll = true
-            try {
-                hScroll.scrollTo(targetPx)
-            } finally {
-                isProgrammaticScroll = false
+    LaunchedEffect(isPlaying, dragController.activeClipId, smoothScrollRequest?.id) {
+        if (!isPlaying || dragController.activeClipId != null || smoothScrollRequest != null) return@LaunchedEffect
+        snapshotFlow { latestPlayheadProvider() }
+            .distinctUntilChanged()
+            .collect { posMs ->
+                if (hScroll.isScrollInProgress) return@collect
+                val maxScroll = hScroll.maxValue.coerceAtLeast(0)
+                val targetPx = ((posMs / 1000f) * latestPps).roundToInt().coerceIn(0, maxScroll)
+                if (abs(hScroll.value - targetPx) >= 1) {
+                    isProgrammaticScroll = true
+                    try {
+                        hScroll.scrollTo(targetPx)
+                    } finally {
+                        isProgrammaticScroll = false
+                    }
+                }
             }
-        }
     }
 
     LaunchedEffect(externalSeekNonce, pixelsPerSecond, project.totalDurationMs) {
         if (dragController.activeClipId != null || smoothScrollRequest != null) return@LaunchedEffect
         if (hScroll.isScrollInProgress) return@LaunchedEffect
         var maxScroll = hScroll.maxValue.coerceAtLeast(0)
-        val rawTargetPx = ((latestPlayhead / 1000f) * pixelsPerSecond).roundToInt().coerceAtLeast(0)
+        val rawTargetPx = ((latestPlayheadProvider() / 1000f) * pixelsPerSecond).roundToInt().coerceAtLeast(0)
         if (rawTargetPx > maxScroll) {
             withFrameNanos {}
             maxScroll = hScroll.maxValue.coerceAtLeast(0)
@@ -445,13 +462,7 @@ fun MultiTrackTimeline(
 
                     Box(modifier = Modifier.width(timelineContentWidthDp + trimHandleW * 2).fillMaxHeight()) {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            TimelineRuler(
-                                totalDurationMs = totalDurationMs,
-                                pixelsPerSecond = pixelsPerSecond,
-                                rulerHeightDp = rulerHeightDp,
-                                trimHandleW = trimHandleW,
-                                outlineColor = outlineColor
-                            )
+                            Spacer(modifier = Modifier.fillMaxWidth().height(rulerHeightDp))
 
                             Box(
                                 modifier = Modifier
@@ -524,12 +535,14 @@ fun MultiTrackTimeline(
                                             allTracks = latestTracks,
                                             trackStridePx = trackHeightPx + trackSpacingPx,
                                             pixelsPerSecond = pixelsPerSecond,
-                                            playheadMs = if (clip.hasAnyKeyframes) playheadMs else 0L,
+                                            playheadMsProvider = playheadMsProvider,
                                             isSelected = isSelected,
                                             thumbnails = thumbnailStrips[clip.id].orEmpty(),
                                             waveform = waveforms[clip.id],
                                             dragController = dragController,
                                             viewportWindowLeft = viewportWindowLeft,
+                                            viewportWidthPx = viewportWidthPx,
+                                            halfViewportPx = halfViewportPx,
                                             currentScrollPxProvider = { hScroll.value },
                                             onSelect = { onSelectClip(clip.id) },
                                             onMove = { targetTrackId, newStartMs, commit ->
@@ -575,6 +588,18 @@ fun MultiTrackTimeline(
                     Spacer(modifier = Modifier.width(edgeSpacerDp))
                 }
             }
+
+            TimelineRuler(
+                totalDurationMs = totalDurationMs,
+                pixelsPerSecond = pixelsPerSecond,
+                rulerHeightDp = rulerHeightDp,
+                halfViewportPx = halfViewportPx,
+                scrollPxProvider = { hScroll.value },
+                outlineColor = outlineColor,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+            )
 
             val showLeftEdge = dragController.activeClipId != null && dragController.autoScrollEdge == -1
             val showRightEdge = dragController.activeClipId != null && dragController.autoScrollEdge == 1
@@ -862,30 +887,52 @@ private fun TimelineRuler(
     totalDurationMs: Long,
     pixelsPerSecond: Float,
     rulerHeightDp: Dp,
-    trimHandleW: Dp,
-    outlineColor: Color
+    halfViewportPx: Float,
+    scrollPxProvider: () -> Int,
+    outlineColor: Color,
+    modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current
+    val rulerBg = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
+    val labelColorArgb = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f).toArgb()
+    val textSizePx = with(density) { 11.dp.toPx() }
+    val textPaint = remember(labelColorArgb, textSizePx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = labelColorArgb
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+    }
     val stepSec = when {
         pixelsPerSecond >= 130f -> 1
         pixelsPerSecond >= 60f -> 2
         else -> 5
     }
     val totalSec = (totalDurationMs / 1000L).toInt()
-    val labels = remember(totalSec, stepSec) {
-        (0..totalSec step stepSec).map { sec ->
-            sec to String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)
-        }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = trimHandleW)
-            .height(rulerHeightDp)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f))
+    val totalWidthPx = (totalDurationMs / 1000f) * pixelsPerSecond
+
+    Canvas(
+        modifier = modifier.height(rulerHeightDp)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            for (sec in 0..totalSec) {
-                val x = sec * pixelsPerSecond
+        val scrollPx = scrollPxProvider().toFloat()
+        val originX = halfViewportPx - scrollPx
+        val bgLeft = originX.coerceIn(0f, size.width)
+        val bgRight = (originX + totalWidthPx).coerceIn(0f, size.width)
+        if (bgRight > bgLeft) {
+            drawRect(
+                color = rulerBg,
+                topLeft = Offset(bgLeft, 0f),
+                size = Size(bgRight - bgLeft, size.height)
+            )
+        }
+        val startSec = (((-originX - 48f) / pixelsPerSecond).toInt()).coerceAtLeast(0)
+        val endSec = (((size.width - originX + 48f) / pixelsPerSecond).toInt()).coerceAtMost(totalSec)
+        val textBaselineY = 3.dp.toPx() - textPaint.ascent()
+        val labelOffsetPx = 4f
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            for (sec in startSec..endSec) {
+                val x = originX + sec * pixelsPerSecond
                 val isMajor = sec % stepSec == 0
                 drawLine(
                     color = if (isMajor) outlineColor.copy(alpha = 0.8f) else outlineColor.copy(alpha = 0.25f),
@@ -893,18 +940,13 @@ private fun TimelineRuler(
                     end = Offset(x, size.height),
                     strokeWidth = if (isMajor) 1.8f else 1f
                 )
+                if (isMajor) {
+                    val mins = sec / 60
+                    val secs = sec % 60
+                    val label = if (secs < 10) "$mins:0$secs" else "$mins:$secs"
+                    native.drawText(label, x + labelOffsetPx, textBaselineY, textPaint)
+                }
             }
-        }
-        labels.forEach { (sec, text) ->
-            val xPx = (sec * pixelsPerSecond).roundToInt()
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.offset { IntOffset(xPx + 4, 3) }
-            )
         }
     }
 }
@@ -1102,12 +1144,14 @@ private fun TimelineClipBlock(
     allTracks: List<Track>,
     trackStridePx: Float,
     pixelsPerSecond: Float,
-    playheadMs: Long,
+    playheadMsProvider: () -> Long,
     isSelected: Boolean,
     thumbnails: List<Bitmap>,
     waveform: FloatArray?,
     dragController: ClipDragController,
     viewportWindowLeft: Float,
+    viewportWidthPx: Float,
+    halfViewportPx: Float,
     currentScrollPxProvider: () -> Int,
     onSelect: () -> Unit,
     onMove: (targetTrackId: String, newStartMs: Long, commit: Boolean) -> Unit,
@@ -1297,8 +1341,20 @@ private fun TimelineClipBlock(
                         srcX = 0
                         srcY = (imgH - srcH) / 2
                     }
-                    var x = 0f
-                    while (x < size.width) {
+                    val needsCull = size.width > viewportWidthPx * 1.35f && viewportWidthPx > 1f
+                    val visLeft: Float
+                    val visRight: Float
+                    if (needsCull) {
+                        val clipLeftInVp = halfViewportPx + rawLeftPx - currentScrollPxProvider()
+                        visLeft = (-clipLeftInVp - tileW).coerceIn(0f, size.width)
+                        visRight = (viewportWidthPx - clipLeftInVp + tileW).coerceIn(0f, size.width)
+                    } else {
+                        visLeft = 0f
+                        visRight = size.width
+                    }
+                    val startIdx = (visLeft / tileW).toInt().coerceAtLeast(0)
+                    var x = startIdx * tileW
+                    while (x < visRight) {
                         val xi = x.roundToInt()
                         drawImage(
                             image = tileImage,
@@ -1319,10 +1375,11 @@ private fun TimelineClipBlock(
                     }
                 }
             } else {
+                val imageBitmaps = remember(thumbnails) { thumbnails.map { it.asImageBitmap() } }
                 Row(modifier = Modifier.fillMaxSize()) {
-                    thumbnails.forEach { bmp ->
+                    imageBitmaps.forEach { imgBmp ->
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = imgBmp,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1347,14 +1404,28 @@ private fun TimelineClipBlock(
                 val count = waveform.size
                 val barW = (size.width / count).coerceAtLeast(2f)
                 val centerY = size.height / 2f
-                for (i in 0 until count) {
+                val strokeW = (barW * 0.56f).coerceIn(1.8f, 4.5f)
+                val barCol = waveColor.copy(alpha = 0.9f)
+                val firstIdx: Int
+                val lastIdx: Int
+                if (size.width > viewportWidthPx * 1.35f && viewportWidthPx > 1f) {
+                    val clipLeftInVp = halfViewportPx + rawLeftPx - currentScrollPxProvider()
+                    val visLeft = (-clipLeftInVp - barW).coerceIn(0f, size.width)
+                    val visRight = (viewportWidthPx - clipLeftInVp + barW).coerceIn(0f, size.width)
+                    firstIdx = (visLeft / barW).toInt().coerceIn(0, count - 1)
+                    lastIdx = (visRight / barW).toInt().coerceIn(firstIdx, count - 1)
+                } else {
+                    firstIdx = 0
+                    lastIdx = count - 1
+                }
+                for (i in firstIdx..lastIdx) {
                     val h = (waveform[i] * size.height * 0.85f).coerceAtLeast(4f)
                     val x = i * barW + barW / 2f
                     drawLine(
-                        color = waveColor.copy(alpha = 0.9f),
+                        color = barCol,
                         start = Offset(x, centerY - h / 2f),
                         end = Offset(x, centerY + h / 2f),
-                        strokeWidth = (barW * 0.56f).coerceIn(1.8f, 4.5f),
+                        strokeWidth = strokeW,
                         cap = StrokeCap.Round
                     )
                 }
@@ -1425,17 +1496,26 @@ private fun TimelineClipBlock(
                     if (hasBeats) {
                         val diamondR = 3.5.dp.toPx()
                         val markerY = size.height - 6.dp.toPx()
+                        val needsCull = size.width > viewportWidthPx * 1.35f && viewportWidthPx > 1f
+                        val visLeft = if (needsCull) {
+                            (-(halfViewportPx + rawLeftPx - currentScrollPxProvider()) - 16f).coerceIn(0f, size.width)
+                        } else 0f
+                        val visRight = if (needsCull) {
+                            (viewportWidthPx - (halfViewportPx + rawLeftPx - currentScrollPxProvider()) + 16f).coerceIn(0f, size.width)
+                        } else size.width
                         cfg.beatMarkersMs.forEach { beatMs ->
                             if (beatMs in 0L..durMs) {
                                 val bx = size.width * (beatMs.toFloat() / durMs)
-                                val diamond = Path().apply {
-                                    moveTo(bx, markerY - diamondR)
-                                    lineTo(bx + diamondR, markerY)
-                                    lineTo(bx, markerY + diamondR)
-                                    lineTo(bx - diamondR, markerY)
-                                    close()
+                                if (bx in visLeft..visRight) {
+                                    val diamond = Path().apply {
+                                        moveTo(bx, markerY - diamondR)
+                                        lineTo(bx + diamondR, markerY)
+                                        lineTo(bx, markerY + diamondR)
+                                        lineTo(bx - diamondR, markerY)
+                                        close()
+                                    }
+                                    drawPath(diamond, color = Color(0xFFFFD54F))
                                 }
-                                drawPath(diamond, color = Color(0xFFFFD54F))
                             }
                         }
                     }
@@ -1576,8 +1656,8 @@ private fun TimelineClipBlock(
 
         if (clip.hasAnyKeyframes) {
             val kfTimes = remember(clip.keyframes) { clip.allKeyframeTimestampsMs() }
-            val localPlayheadMs = playheadMs - clip.startPositionMs
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val localPlayheadMs = playheadMsProvider() - clip.startPositionMs
                 val trackY = size.height - 13.dp.toPx()
                 val bodyW = (size.width - handleWPx * 2f).coerceAtLeast(1f)
                 fun xForMs(ms: Long): Float =
