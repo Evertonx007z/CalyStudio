@@ -352,6 +352,9 @@ fun MultiTrackTimeline(
         ) {
             val halfViewportDp = maxWidth / 2f
             val halfViewportPx = with(density) { halfViewportDp.toPx() }
+            val trimHandleW = 16.dp
+            val trimHandleWPx = with(density) { trimHandleW.toPx() }
+            val edgeSpacerDp = (halfViewportDp - trimHandleW).coerceAtLeast(0.dp)
 
             Box(
                 modifier = Modifier
@@ -359,13 +362,14 @@ fun MultiTrackTimeline(
                     .horizontalScroll(hScroll, enabled = dragController.activeClipId == null)
             ) {
                 Row(modifier = Modifier.fillMaxHeight()) {
-                    Spacer(modifier = Modifier.width(halfViewportDp))
+                    Spacer(modifier = Modifier.width(edgeSpacerDp))
 
-                    Box(modifier = Modifier.width(timelineContentWidthDp).fillMaxHeight()) {
+                    Box(modifier = Modifier.width(timelineContentWidthDp + trimHandleW * 2).fillMaxHeight()) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = trimHandleW)
                                     .height(rulerHeightDp)
                                     .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f))
                             ) {
@@ -412,7 +416,9 @@ fun MultiTrackTimeline(
                                     }
                             ) {
                                 Column(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = trimHandleW),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     project.tracks.forEach { track ->
@@ -499,7 +505,7 @@ fun MultiTrackTimeline(
                         }
 
                         if (snapGuideMs != null && dragController.activeClipId != null) {
-                            val snapX = (snapGuideMs / 1000f) * pixelsPerSecond
+                            val snapX = trimHandleWPx + (snapGuideMs / 1000f) * pixelsPerSecond
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val dashLen = 6.dp.toPx()
                                 val gapLen = 4.dp.toPx()
@@ -518,7 +524,7 @@ fun MultiTrackTimeline(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(halfViewportDp))
+                    Spacer(modifier = Modifier.width(edgeSpacerDp))
                 }
             }
 
@@ -944,7 +950,7 @@ private fun TimelineClipBlock(
     Box(
         modifier = Modifier
             .zIndex(if (isLifted) 20f else if (isSelected) 10f else 1f)
-            .offset { IntOffset((effectiveLeftPx - handleWPx).roundToInt(), topPx.roundToInt()) }
+            .offset { IntOffset(effectiveLeftPx.roundToInt(), topPx.roundToInt()) }
             .width(widthDp + handleW * 2)
             .height(trackHeight)
             .graphicsLayer {
