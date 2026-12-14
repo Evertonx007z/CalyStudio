@@ -34,6 +34,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -81,6 +82,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -232,67 +234,61 @@ private fun ExportAmbientBackdrop(
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
     val infinite = rememberInfiniteTransition(label = "exportAmbient")
-    val spin by infinite.animateFloat(
+    val drift by infinite.animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
+        targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isExporting) 12000 else 28000, easing = LinearEasing),
+            animation = tween(durationMillis = if (isExporting) 7500 else 16000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "ambientSpin"
+        label = "ambientDrift"
     )
     val pulse by infinite.animateFloat(
         initialValue = 0.92f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isExporting) 1800 else 4200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (isExporting) 2000 else 4400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "ambientPulse"
     )
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val topGlowCenter = Offset(size.width * 0.5f, size.height * 0.16f)
+        val topCenter = Offset(
+            x = size.width * (0.50f + 0.08f * cos(drift)),
+            y = size.height * (0.14f + 0.03f * sin(drift))
+        )
+        val topRadius = size.width * 0.82f * pulse
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    primary.copy(alpha = if (isExporting || isCompleted) 0.16f else 0.10f),
+                    primary.copy(alpha = if (isExporting || isCompleted) 0.15f else 0.09f),
                     Color.Transparent
                 ),
-                center = topGlowCenter,
-                radius = size.width * 0.78f * pulse
+                center = topCenter,
+                radius = topRadius
             ),
-            radius = size.width * 0.78f * pulse,
-            center = topGlowCenter
+            radius = topRadius,
+            center = topCenter
         )
 
-        val bottomGlowCenter = Offset(size.width * 0.85f, size.height * 0.86f)
+        val bottomCenter = Offset(
+            x = size.width * (0.78f - 0.06f * cos(drift)),
+            y = size.height * (0.86f - 0.02f * sin(drift))
+        )
+        val bottomRadius = size.width * 0.68f
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
                     tertiary.copy(alpha = 0.08f),
                     Color.Transparent
                 ),
-                center = bottomGlowCenter,
-                radius = size.width * 0.65f
+                center = bottomCenter,
+                radius = bottomRadius
             ),
-            radius = size.width * 0.65f,
-            center = bottomGlowCenter
+            radius = bottomRadius,
+            center = bottomCenter
         )
-
-        val cookieCenter = Offset(size.width * 0.86f, size.height * 0.12f)
-        rotate(degrees = spin, pivot = cookieCenter) {
-            val cookiePath = buildScallopedCookiePath(
-                center = cookieCenter,
-                outerRadius = size.width * 0.24f * pulse,
-                petalCount = 10,
-                waveDepth = 0.09f
-            )
-            drawPath(
-                path = cookiePath,
-                color = primary.copy(alpha = 0.055f)
-            )
-        }
     }
 }
 
@@ -729,32 +725,23 @@ private fun ExportRenderingStage(
     )
 
     val infinite = rememberInfiniteTransition(label = "renderPortal")
-    val cookieRotation by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
+    val sheenOffset by infinite.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14000, easing = LinearEasing),
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "portalSpin"
+        label = "sheenSweep"
     )
-    val wavePhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
+    val glowPulse by infinite.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wavyPhase"
-    )
-    val thumbBreath by infinite.animateFloat(
-        initialValue = 0.97f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "thumbBreath"
+        label = "glowPulse"
     )
 
     val phaseText = when {
@@ -771,127 +758,176 @@ private fun ExportRenderingStage(
         -1
     }
 
+    val videoRatio = project.aspectRatio.ratio.coerceIn(0.45f, 2.4f)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .padding(horizontal = 22.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
-                modifier = Modifier.size(240.dp),
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(276.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val c = center
-                    val outerR = size.minDimension * 0.48f
-
-                    rotate(degrees = cookieRotation, pivot = c) {
-                        val auraPath = buildScallopedCookiePath(
-                            center = c,
-                            outerRadius = outerR,
-                            petalCount = 12,
-                            waveDepth = 0.055f
-                        )
-                        drawPath(
-                            path = auraPath,
-                            color = primaryContainer.copy(alpha = 0.34f)
-                        )
-                    }
-
-                    val ringRadius = size.minDimension * 0.415f
-                    drawCircle(
-                        color = trackColor.copy(alpha = 0.72f),
-                        radius = ringRadius,
-                        center = c,
-                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
-                    )
-
-                    val sweepDeg = (smoothProgress * 360f).coerceIn(4f, 360f)
-                    val wavyPath = Path()
-                    val steps = (sweepDeg * 1.4f).toInt().coerceAtLeast(16)
-                    val ampPx = 3.0.dp.toPx()
-                    for (i in 0..steps) {
-                        val frac = i.toFloat() / steps.toFloat()
-                        val angleDeg = -90f + frac * sweepDeg
-                        val rad = Math.toRadians(angleDeg.toDouble()).toFloat()
-                        val wave = sin(rad * 12f + wavePhase) * ampPx
-                        val r = ringRadius + wave
-                        val px = c.x + cos(rad) * r
-                        val py = c.y + sin(rad) * r
-                        if (i == 0) wavyPath.moveTo(px, py) else wavyPath.lineTo(px, py)
-                    }
-                    drawPath(
-                        path = wavyPath,
-                        brush = Brush.sweepGradient(
-                            colors = listOf(primary, tertiary, primary),
-                            center = c
-                        ),
-                        style = Stroke(
-                            width = 7.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
-                    )
-
-                    val headRad = Math.toRadians((-90f + sweepDeg).toDouble()).toFloat()
-                    val headR = ringRadius + sin(headRad * 12f + wavePhase) * ampPx
-                    val headPos = Offset(c.x + cos(headRad) * headR, c.y + sin(headRad) * headR)
-                    drawCircle(
-                        color = Color.White,
-                        radius = 4.5.dp.toPx(),
-                        center = headPos
-                    )
-                }
+                val pad = 12.dp
+                val availW = (maxWidth - pad * 2).coerceAtLeast(120.dp)
+                val availH = (maxHeight - pad * 2).coerceAtLeast(120.dp)
+                val boxRatio = availW / availH
+                val frameW = if (videoRatio >= boxRatio) availW else availH * videoRatio
+                val frameH = if (videoRatio >= boxRatio) availW / videoRatio else availH
+                val outerW = frameW + pad * 2
+                val outerH = frameH + pad * 2
 
                 Box(
-                    modifier = Modifier
-                        .size(154.dp)
-                        .graphicsLayer {
-                            scaleX = thumbBreath
-                            scaleY = thumbBreath
-                        }
-                        .clip(RoundedCornerShape(42.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier = Modifier.size(outerW, outerH),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (coverBitmap != null) {
-                        Image(
-                            bitmap = coverBitmap.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = 4.5.dp.toPx()
+                        val inset = 5.dp.toPx()
+                        val left = inset
+                        val top = inset
+                        val right = size.width - inset
+                        val bottom = size.height - inset
+                        val cornerR = 26.dp.toPx().coerceAtMost(minOf(right - left, bottom - top) * 0.42f)
+
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    primary.copy(alpha = 0.22f * glowPulse),
+                                    primaryContainer.copy(alpha = 0.06f),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = maxOf(size.width, size.height) * 0.65f
+                            ),
+                            topLeft = Offset.Zero,
+                            size = size,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerR + 8f, cornerR + 8f)
                         )
+
+                        val perimeterPath = buildTopCenteredRoundedRectPath(
+                            left = left,
+                            top = top,
+                            right = right,
+                            bottom = bottom,
+                            radius = cornerR
+                        )
+
+                        drawPath(
+                            path = perimeterPath,
+                            color = trackColor.copy(alpha = 0.68f),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+
+                        val measure = PathMeasure()
+                        measure.setPath(perimeterPath, false)
+                        val totalLen = measure.length
+                        val activeLen = (totalLen * smoothProgress.coerceIn(0.015f, 1f)).coerceAtMost(totalLen)
+                        val progressPath = Path()
+                        measure.getSegment(0f, activeLen, progressPath, true)
+
+                        drawPath(
+                            path = progressPath,
+                            brush = Brush.sweepGradient(
+                                colors = listOf(primary, tertiary, primary),
+                                center = center
+                            ),
+                            style = Stroke(width = strokePx + 1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+
+                        val tipPos = measure.getPosition(activeLen)
+                        if (tipPos != Offset.Unspecified) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color.White.copy(alpha = 0.85f), primary.copy(alpha = 0.35f), Color.Transparent),
+                                    center = tipPos,
+                                    radius = 13.dp.toPx()
+                                ),
+                                radius = 13.dp.toPx(),
+                                center = tipPos
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 3.8.dp.toPx(),
+                                center = tipPos
+                            )
+                        }
                     }
+
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.46f))
-                    )
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "${(smoothProgress * 100f).roundToInt()}%",
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-1).sp
-                            ),
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false
+                            .size(frameW, frameH)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.44f))
                         )
-                        Text(
-                            text = "${project.exportSettings.resolution.label} • ${project.exportSettings.frameRate}fps",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val sx = size.width * sheenOffset
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color.Transparent
+                                    ),
+                                    start = Offset(sx - size.width * 0.32f, 0f),
+                                    end = Offset(sx + size.width * 0.32f, size.height)
+                                )
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${(smoothProgress * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.displaySmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = (-1).sp
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = Color.Black.copy(alpha = 0.48f)
+                            ) {
+                                Text(
+                                    text = "${project.aspectRatio.label}  •  ${project.exportSettings.resolution.label}  •  ${project.exportSettings.frameRate}fps",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1083,18 +1119,28 @@ private fun ExportCompletedStage(
                 ) {
                     val onPrimary = MaterialTheme.colorScheme.onPrimary
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val badgePath = buildScallopedCookiePath(
-                            center = center,
-                            outerRadius = size.minDimension * 0.48f,
-                            petalCount = 10,
-                            waveDepth = 0.08f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(primary.copy(alpha = 0.30f), Color.Transparent),
+                                center = center,
+                                radius = size.minDimension * 0.56f
+                            ),
+                            radius = size.minDimension * 0.56f,
+                            center = center
                         )
-                        drawPath(path = badgePath, color = primary)
+                        val boxSize = size.minDimension * 0.78f
+                        val inset = (size.minDimension - boxSize) / 2f
+                        drawRoundRect(
+                            color = primary,
+                            topLeft = Offset(inset, inset),
+                            size = Size(boxSize, boxSize),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx(), 24.dp.toPx())
+                        )
 
                         val prog = checkDraw.value
-                        val p1 = Offset(size.width * 0.31f, size.height * 0.52f)
-                        val p2 = Offset(size.width * 0.45f, size.height * 0.65f)
-                        val p3 = Offset(size.width * 0.70f, size.height * 0.37f)
+                        val p1 = Offset(size.width * 0.32f, size.height * 0.52f)
+                        val p2 = Offset(size.width * 0.45f, size.height * 0.64f)
+                        val p3 = Offset(size.width * 0.69f, size.height * 0.38f)
                         val checkPath = Path().apply {
                             moveTo(p1.x, p1.y)
                             val firstLeg = (prog / 0.42f).coerceIn(0f, 1f)
@@ -1114,7 +1160,7 @@ private fun ExportCompletedStage(
                             path = checkPath,
                             color = onPrimary,
                             style = Stroke(
-                                width = 5.5.dp.toPx(),
+                                width = 5.2.dp.toPx(),
                                 cap = StrokeCap.Round,
                                 join = StrokeJoin.Round
                             )
@@ -1678,23 +1724,27 @@ private data class ConfettiParticle(
     val isCircle: Boolean
 )
 
-private fun buildScallopedCookiePath(
-    center: Offset,
-    outerRadius: Float,
-    petalCount: Int,
-    waveDepth: Float
+private fun buildTopCenteredRoundedRectPath(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    radius: Float
 ): Path {
-    val path = Path()
-    val steps = petalCount * 12
-    for (i in 0..steps) {
-        val t = (i.toFloat() / steps.toFloat()) * (2.0 * PI).toFloat()
-        val r = outerRadius * (1f - waveDepth + waveDepth * cos(petalCount * t))
-        val x = center.x + cos(t) * r
-        val y = center.y + sin(t) * r
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    val cx = (left + right) * 0.5f
+    val r = radius.coerceAtMost(minOf(right - left, bottom - top) * 0.5f)
+    return Path().apply {
+        moveTo(cx, top)
+        lineTo(right - r, top)
+        quadraticTo(right, top, right, top + r)
+        lineTo(right, bottom - r)
+        quadraticTo(right, bottom, right - r, bottom)
+        lineTo(left + r, bottom)
+        quadraticTo(left, bottom, left, bottom - r)
+        lineTo(left, top + r)
+        quadraticTo(left, top, left + r, top)
+        close()
     }
-    path.close()
-    return path
 }
 
 private fun formatElapsedSec(seconds: Long): String {
