@@ -229,6 +229,8 @@ fun EditorScreen(
     onSetAspectRatio: (AspectRatio) -> Unit,
     onZoomChange: (Float) -> Unit,
     onSeek: (Long) -> Unit,
+    onScrub: (Long) -> Unit,
+    onPlaybackSeek: (Long) -> Unit,
     onStepFrame: (Int) -> Unit,
     onSetPlaying: (Boolean) -> Unit,
     onUndo: () -> Unit,
@@ -330,6 +332,7 @@ fun EditorScreen(
     val latestPlayheadMs by rememberUpdatedState(uiState.playheadMs)
     val latestIsPlaying by rememberUpdatedState(uiState.isPlaying)
     val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnPlaybackSeek by rememberUpdatedState(onPlaybackSeek)
     val latestOnSetPlaying by rememberUpdatedState(onSetPlaying)
 
     LaunchedEffect(
@@ -675,7 +678,7 @@ fun EditorScreen(
                         audioPlayer.playWhenReady = false
                         latestOnSetPlaying(false)
                     } else {
-                        latestOnSeek(nextPlayheadMs)
+                        latestOnPlaybackSeek(nextPlayheadMs)
                     }
                 }
             }
@@ -686,6 +689,7 @@ fun EditorScreen(
         }
     }
 
+    val lastScrubSeekNs = remember { longArrayOf(0L) }
     LaunchedEffect(
         if (uiState.isPlaying) -1L else uiState.playheadMs,
         uiState.isPlaying,
@@ -695,6 +699,11 @@ fun EditorScreen(
         playerAttached
     ) {
         if (!playerAttached || uiState.isPlaying) return@LaunchedEffect
+        val nowNs = System.nanoTime()
+        if (nowNs - lastScrubSeekNs[0] < 32_000_000L) {
+            kotlinx.coroutines.delay(32L)
+        }
+        lastScrubSeekNs[0] = System.nanoTime()
         val player = exoPlayer
         if (activeBaseClip != null && activeBaseClip.kind != MediaKind.IMAGE) {
             val localOffset = ((uiState.playheadMs - activeBaseClip.startPositionMs) * activeBaseClip.speed)
@@ -900,6 +909,7 @@ fun EditorScreen(
                     MultiTrackTimeline(
                         project = project,
                         playheadMs = uiState.playheadMs,
+                        externalSeekNonce = uiState.externalSeekNonce,
                         isPlaying = uiState.isPlaying,
                         selectedClipId = uiState.selectedClipId,
                         snapGuideMs = uiState.snapGuideMs,
@@ -916,10 +926,7 @@ fun EditorScreen(
                         pixelsPerSecond = uiState.pixelsPerSecond,
                         thumbnailStrips = uiState.thumbnailStrips,
                         waveforms = uiState.waveforms,
-                        onScrubPlayhead = {
-                            if (uiState.isPlaying) onSetPlaying(false)
-                            onSeek(it)
-                        },
+                        onScrubPlayhead = onScrub,
                         onSelectClip = onSelectClip,
                         onMoveClip = onMoveClip,
                         onTrimStart = onTrimStart,

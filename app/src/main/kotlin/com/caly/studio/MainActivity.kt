@@ -208,6 +208,8 @@ class MainActivity : ComponentActivity() {
                             onSetAspectRatio = vm::setAspectRatio,
                             onZoomChange = vm::setZoom,
                             onSeek = vm::seekTo,
+                            onScrub = vm::scrubTo,
+                            onPlaybackSeek = vm::seekFromPlayback,
                             onStepFrame = vm::stepFrame,
                             onSetPlaying = vm::setPlaying,
                             onUndo = vm::undo,

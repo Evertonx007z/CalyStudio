@@ -99,6 +99,7 @@ data class EditorUiState(
     val project: CalyProject? = null,
     val selectedClipId: String? = null,
     val playheadMs: Long = 0L,
+    val externalSeekNonce: Long = 0L,
     val isPlaying: Boolean = false,
     val snapGuideMs: Long? = null,
     val smoothScrollRequest: SmoothScrollRequest? = null,
@@ -905,10 +906,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun seekTo(positionMs: Long) {
-        val maxDuration = (_editorState.value.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
-        _editorState.value = _editorState.value.copy(
+    fun scrubTo(positionMs: Long) {
+        val current = _editorState.value
+        val maxDuration = (current.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
+        val clamped = positionMs.coerceIn(0L, maxDuration)
+        if (clamped == current.playheadMs && !current.isPlaying) return
+        _editorState.value = current.copy(
+            playheadMs = clamped,
+            isPlaying = false
+        )
+    }
+
+    fun seekFromPlayback(positionMs: Long) {
+        val current = _editorState.value
+        if (!current.isPlaying) return
+        val maxDuration = (current.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
+        _editorState.value = current.copy(
             playheadMs = positionMs.coerceIn(0L, maxDuration)
+        )
+    }
+
+    fun seekTo(positionMs: Long) {
+        val current = _editorState.value
+        val maxDuration = (current.project?.totalDurationMs ?: 0L).coerceAtLeast(1000L)
+        _editorState.value = current.copy(
+            playheadMs = positionMs.coerceIn(0L, maxDuration),
+            externalSeekNonce = current.externalSeekNonce + 1L
         )
     }
 
@@ -956,10 +979,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun commitProject(next: CalyProject, selectClipId: String? = _editorState.value.selectedClipId) {
         val hist = history ?: TimelineHistory(next).also { history = it }
         val committed = hist.commit(next)
-        val clampedPlayhead = _editorState.value.playheadMs.coerceIn(0L, committed.totalDurationMs.coerceAtLeast(0L))
+        val prevPlayhead = _editorState.value.playheadMs
+        val clampedPlayhead = prevPlayhead.coerceIn(0L, committed.totalDurationMs.coerceAtLeast(0L))
         _editorState.value = _editorState.value.copy(
             project = committed,
             playheadMs = clampedPlayhead,
+            externalSeekNonce = if (clampedPlayhead != prevPlayhead) {
+                _editorState.value.externalSeekNonce + 1L
+            } else {
+                _editorState.value.externalSeekNonce
+            },
             selectedClipId = selectClipId?.takeIf { TimelineEngine.findClip(committed, it) != null },
             canUndo = hist.canUndo,
             canRedo = hist.canRedo
@@ -982,10 +1011,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun applyHistoryState(project: CalyProject) {
         val hist = history ?: return
-        val clampedPlayhead = _editorState.value.playheadMs.coerceIn(0L, project.totalDurationMs.coerceAtLeast(0L))
+        val prevPlayhead = _editorState.value.playheadMs
+        val clampedPlayhead = prevPlayhead.coerceIn(0L, project.totalDurationMs.coerceAtLeast(0L))
         _editorState.value = _editorState.value.copy(
             project = project,
             playheadMs = clampedPlayhead,
+            externalSeekNonce = if (clampedPlayhead != prevPlayhead) {
+                _editorState.value.externalSeekNonce + 1L
+            } else {
+                _editorState.value.externalSeekNonce
+            },
             selectedClipId = _editorState.value.selectedClipId?.takeIf {
                 TimelineEngine.findClip(project, it) != null
             },

@@ -19,10 +19,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -98,6 +99,7 @@ import com.caly.studio.SmoothScrollRequest
 import com.caly.studio.SplitEffectEvent
 import com.caly.studio.core.model.MotionPreference
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -146,6 +148,7 @@ private class ClipDragController {
 fun MultiTrackTimeline(
     project: CalyProject,
     playheadMs: Long,
+    externalSeekNonce: Long,
     isPlaying: Boolean,
     selectedClipId: String?,
     snapGuideMs: Long?,
@@ -208,7 +211,9 @@ fun MultiTrackTimeline(
     val latestPlaying by rememberUpdatedState(isPlaying)
     val latestPps by rememberUpdatedState(pixelsPerSecond)
     val latestPlayhead by rememberUpdatedState(playheadMs)
+    val latestTotalDurationMs by rememberUpdatedState(totalDurationMs)
     val latestOnScrub by rememberUpdatedState(onScrubPlayhead)
+    val latestOnZoomChange by rememberUpdatedState(onZoomChange)
     val latestOnMoveClip by rememberUpdatedState(onMoveClip)
     val latestTracks by rememberUpdatedState(project.tracks)
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -218,12 +223,24 @@ fun MultiTrackTimeline(
     var openTrackMenuId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hScroll) {
-        snapshotFlow { hScroll.value to hScroll.isScrollInProgress }
+        var wasUserScrolling = false
+        snapshotFlow { Triple(hScroll.value, hScroll.isScrollInProgress, hScroll.maxValue) }
             .distinctUntilChanged()
-            .collect { (scrollPx, scrolling) ->
-                if (scrolling && !isProgrammaticScroll && dragController.activeClipId == null) {
-                    val ms = ((scrollPx / latestPps) * 1000f).toLong().coerceAtLeast(0L)
-                    if (abs(ms - latestPlayhead) >= 8L || latestPlaying) {
+            .collect { (scrollPx, scrolling, maxScrollPx) ->
+                if (isProgrammaticScroll || dragController.activeClipId != null) {
+                    wasUserScrolling = false
+                    return@collect
+                }
+                if (scrolling) {
+                    wasUserScrolling = true
+                    val ms = scrollPxToTimelineMs(scrollPx, maxScrollPx, latestPps, latestTotalDurationMs)
+                    if (ms != latestPlayhead || latestPlaying) {
+                        latestOnScrub(ms)
+                    }
+                } else if (wasUserScrolling) {
+                    wasUserScrolling = false
+                    val ms = scrollPxToTimelineMs(scrollPx, maxScrollPx, latestPps, latestTotalDurationMs)
+                    if (ms != latestPlayhead) {
                         latestOnScrub(ms)
                     }
                 }
@@ -250,13 +267,37 @@ fun MultiTrackTimeline(
         }
     }
 
-    LaunchedEffect(playheadMs, project.totalDurationMs, isPlaying, pixelsPerSecond, dragController.activeClipId) {
+    LaunchedEffect(playheadMs, isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
         if (dragController.activeClipId != null || smoothScrollRequest != null) return@LaunchedEffect
-        if (isPlaying || !hScroll.isScrollInProgress) {
-            val targetPx = ((playheadMs / 1000f) * pixelsPerSecond).roundToInt().coerceAtLeast(0)
-            if (abs(hScroll.value - targetPx) >= 1) {
-                isProgrammaticScroll = true
+        if (hScroll.isScrollInProgress) return@LaunchedEffect
+        val maxScroll = hScroll.maxValue.coerceAtLeast(0)
+        val targetPx = ((playheadMs / 1000f) * latestPps).roundToInt().coerceIn(0, maxScroll)
+        if (abs(hScroll.value - targetPx) >= 1) {
+            isProgrammaticScroll = true
+            try {
                 hScroll.scrollTo(targetPx)
+            } finally {
+                isProgrammaticScroll = false
+            }
+        }
+    }
+
+    LaunchedEffect(externalSeekNonce, pixelsPerSecond, project.totalDurationMs) {
+        if (dragController.activeClipId != null || smoothScrollRequest != null) return@LaunchedEffect
+        if (hScroll.isScrollInProgress) return@LaunchedEffect
+        var maxScroll = hScroll.maxValue.coerceAtLeast(0)
+        val rawTargetPx = ((latestPlayhead / 1000f) * pixelsPerSecond).roundToInt().coerceAtLeast(0)
+        if (rawTargetPx > maxScroll) {
+            withFrameNanos {}
+            maxScroll = hScroll.maxValue.coerceAtLeast(0)
+        }
+        val targetPx = rawTargetPx.coerceIn(0, maxScroll)
+        if (abs(hScroll.value - targetPx) >= 1) {
+            isProgrammaticScroll = true
+            try {
+                hScroll.scrollTo(targetPx)
+            } finally {
                 isProgrammaticScroll = false
             }
         }
@@ -330,11 +371,38 @@ fun MultiTrackTimeline(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(pixelsPerSecond) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (dragController.activeClipId == null && abs(zoom - 1f) > 0.01f) {
-                            onZoomChange(pixelsPerSecond * zoom)
-                        }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var zooming = false
+                        var prevSpan = 0f
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2 && dragController.activeClipId == null) {
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val span = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+                                if (!zooming) {
+                                    if (prevSpan > 0f && abs(span - prevSpan) > viewConfiguration.touchSlop * 0.5f) {
+                                        zooming = true
+                                    } else if (prevSpan == 0f) {
+                                        prevSpan = span
+                                    }
+                                }
+                                if (zooming && prevSpan > 1f && span > 1f) {
+                                    val factor = (span / prevSpan).coerceIn(0.85f, 1.18f)
+                                    if (abs(factor - 1f) > 0.004f) {
+                                        latestOnZoomChange(latestPps * factor)
+                                    }
+                                    prevSpan = span
+                                    pressed.forEach { it.consume() }
+                                }
+                            } else {
+                                zooming = false
+                                prevSpan = 0f
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
         ) {
@@ -2008,4 +2076,15 @@ private fun AudioMorphOverlay(
             )
         }
     }
+}
+
+private fun scrollPxToTimelineMs(
+    scrollPx: Int,
+    maxScrollPx: Int,
+    pixelsPerSecond: Float,
+    totalDurationMs: Long
+): Long {
+    if (scrollPx <= 0 || pixelsPerSecond <= 0f) return 0L
+    if (maxScrollPx > 0 && scrollPx >= maxScrollPx) return totalDurationMs
+    return ((scrollPx / pixelsPerSecond) * 1000f).toLong().coerceIn(0L, totalDurationMs)
 }
