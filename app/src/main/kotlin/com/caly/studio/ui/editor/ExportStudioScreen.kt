@@ -380,15 +380,38 @@ private fun ExportConfigStage(
     val prefs = LocalStudioPreferences.current
     val haptic = LocalHapticFeedback.current
     val settings = project.exportSettings
-    val estMb = settings.estimateSizeMb(project.totalDurationMs)
+    val hasActiveAudio = remember(project.tracks) {
+        project.tracks.any { track ->
+            !track.isMuted && track.clips.any { clip ->
+                !clip.isMuted && clip.kind != com.caly.studio.core.model.MediaKind.IMAGE && (clip.volume > 0.01f || clip.hasVolumeKeyframes)
+            }
+        }
+    }
+    val estMb = settings.estimateSizeMb(
+        durationMs = project.totalDurationMs,
+        hasAudio = hasActiveAudio,
+        aspectRatio = project.aspectRatio
+    )
+    val formattedSize = if (estMb >= 1024f) {
+        String.format(Locale.US, "%.2f GB", estMb / 1024f)
+    } else {
+        String.format(Locale.US, "%.1f MB", estMb)
+    }
     val scrollState = rememberScrollState()
 
+    val socialRef = settings.copy(resolution = ExportResolution.FHD_1080P, frameRate = 30)
+        .recommendedBitrateMbps(1.0f, project.aspectRatio)
+    val fluidRef = settings.copy(resolution = ExportResolution.FHD_1080P, frameRate = 60)
+        .recommendedBitrateMbps(1.0f, project.aspectRatio)
+    val cinemaRef = settings.copy(resolution = ExportResolution.UHD_4K, frameRate = 30)
+        .recommendedBitrateMbps(1.35f, project.aspectRatio)
+
     val isSocialPreset = settings.resolution == ExportResolution.FHD_1080P &&
-        settings.frameRate == 30 && settings.bitrateMbps in 10..15
+        settings.frameRate == 30 && kotlin.math.abs(settings.bitrateMbps - socialRef) <= 2
     val isFluidPreset = settings.resolution == ExportResolution.FHD_1080P &&
-        settings.frameRate == 60 && settings.bitrateMbps in 20..28
+        settings.frameRate == 60 && kotlin.math.abs(settings.bitrateMbps - fluidRef) <= 3
     val isCinemaPreset = settings.resolution == ExportResolution.UHD_4K &&
-        settings.bitrateMbps >= 32
+        settings.frameRate == 30 && kotlin.math.abs(settings.bitrateMbps - cinemaRef) <= 5
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -476,7 +499,7 @@ private fun ExportConfigStage(
                             color = MaterialTheme.colorScheme.primary
                         ) {
                             AnimatedContent(
-                                targetState = String.format(Locale.US, "~%.1f MB", estMb),
+                                targetState = "~$formattedSize",
                                 transitionSpec = {
                                     (fadeIn(tween(180)) + slideInVertically { it / 2 }) togetherWith
                                         (fadeOut(tween(120)) + slideOutVertically { -it / 2 })
@@ -511,7 +534,7 @@ private fun ExportConfigStage(
                             settings.copy(
                                 resolution = ExportResolution.FHD_1080P,
                                 frameRate = 30,
-                                bitrateMbps = 12
+                                bitrateMbps = socialRef
                             )
                         )
                     },
@@ -527,7 +550,7 @@ private fun ExportConfigStage(
                             settings.copy(
                                 resolution = ExportResolution.FHD_1080P,
                                 frameRate = 60,
-                                bitrateMbps = 24
+                                bitrateMbps = fluidRef
                             )
                         )
                     },
@@ -543,7 +566,7 @@ private fun ExportConfigStage(
                             settings.copy(
                                 resolution = ExportResolution.UHD_4K,
                                 frameRate = 30,
-                                bitrateMbps = 38
+                                bitrateMbps = cinemaRef
                             )
                         )
                     },
@@ -566,7 +589,14 @@ private fun ExportConfigStage(
                             title = main,
                             subtitle = sub,
                             selected = settings.resolution == res,
-                            onClick = { onUpdateSettings(settings.copy(resolution = res)) },
+                            onClick = {
+                                onUpdateSettings(
+                                    settings.withAdaptedBitrate(
+                                        resolution = res,
+                                        aspectRatio = project.aspectRatio
+                                    )
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -588,11 +618,28 @@ private fun ExportConfigStage(
                             title = main,
                             subtitle = sub,
                             selected = settings.frameRate == fps,
-                            onClick = { onUpdateSettings(settings.copy(frameRate = fps)) },
+                            onClick = {
+                                onUpdateSettings(
+                                    settings.withAdaptedBitrate(
+                                        frameRate = fps,
+                                        aspectRatio = project.aspectRatio
+                                    )
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
+            }
+
+            val tierBitrates = remember(settings.resolution, settings.frameRate, settings.codec, project.aspectRatio) {
+                settings.tierBitrates(project.aspectRatio)
+            }
+            val sliderBounds = remember(settings.resolution, settings.frameRate, settings.codec, project.aspectRatio) {
+                settings.sliderRange(project.aspectRatio)
+            }
+            val closestTierIndex = remember(settings.bitrateMbps, tierBitrates) {
+                tierBitrates.indices.minByOrNull { kotlin.math.abs(tierBitrates[it] - settings.bitrateMbps) } ?: 1
             }
 
             ExpressiveBentoSection(
@@ -603,14 +650,10 @@ private fun ExportConfigStage(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val tiers = listOf(
-                        "Leve" to 8,
-                        "Padrão" to 16,
-                        "Alta" to 28,
-                        "Máxima" to 45
-                    )
-                    tiers.forEach { (label, mbps) ->
-                        val active = kotlin.math.abs(settings.bitrateMbps - mbps) <= 3
+                    val tierLabels = listOf("Leve", "Padrão", "Alta", "Máxima")
+                    tierLabels.forEachIndexed { idx, label ->
+                        val mbps = tierBitrates[idx]
+                        val active = idx == closestTierIndex && kotlin.math.abs(settings.bitrateMbps - mbps) <= (mbps * 0.22f).roundToInt().coerceAtLeast(2)
                         ExpressiveMiniChip(
                             label = label,
                             selected = active,
@@ -621,9 +664,9 @@ private fun ExportConfigStage(
                 }
                 Spacer(Modifier.height(4.dp))
                 Slider(
-                    value = settings.bitrateMbps.toFloat(),
+                    value = settings.bitrateMbps.toFloat().coerceIn(sliderBounds.start, sliderBounds.endInclusive),
                     onValueChange = { onUpdateSettings(settings.copy(bitrateMbps = it.roundToInt())) },
-                    valueRange = 4f..50f,
+                    valueRange = sliderBounds,
                     colors = SliderDefaults.colors(
                         thumbColor = MaterialTheme.colorScheme.primary,
                         activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -648,7 +691,14 @@ private fun ExportConfigStage(
                             title = codec.label,
                             subtitle = desc,
                             selected = settings.codec == codec,
-                            onClick = { onUpdateSettings(settings.copy(codec = codec)) },
+                            onClick = {
+                                onUpdateSettings(
+                                    settings.withAdaptedBitrate(
+                                        codec = codec,
+                                        aspectRatio = project.aspectRatio
+                                    )
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -680,7 +730,7 @@ private fun ExportConfigStage(
                         softWrap = false
                     )
                     Text(
-                        text = String.format(Locale.US, "%.1f MB", estMb),
+                        text = formattedSize,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,

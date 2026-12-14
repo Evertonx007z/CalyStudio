@@ -2,6 +2,7 @@ package com.caly.studio.core.model
 
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Serializable
 enum class AspectRatio(
@@ -434,14 +435,72 @@ data class ExportSettings(
     val codec: ExportCodec = ExportCodec.H264,
     val resolution: ExportResolution = ExportResolution.FHD_1080P,
     val frameRate: Int = 30,
-    val bitrateMbps: Int = 16,
+    val bitrateMbps: Int = 12,
     val audioBitrateKbps: Int = 192,
     val preferHardware: Boolean = true
 ) {
-    fun estimateSizeMb(durationMs: Long): Float {
-        val seconds = (durationMs / 1000f).coerceAtLeast(1f)
-        val totalBitsPerSec = bitrateMbps * 1_000_000f + audioBitrateKbps * 1_000f
-        return (totalBitsPerSec * seconds) / (8f * 1024f * 1024f)
+    fun recommendedBitrateMbps(
+        tierMultiplier: Float = 1.0f,
+        aspectRatio: AspectRatio = AspectRatio.LANDSCAPE_16_9
+    ): Int {
+        val (outW, outH) = aspectRatio.resolveDimensions(resolution.shortEdgePx)
+        val pixels = outW.toDouble() * outH.toDouble()
+        val ref1080Pixels = 1920.0 * 1080.0
+        val pixelFactor = Math.pow((pixels / ref1080Pixels).coerceAtLeast(0.15), 0.72).toFloat()
+        val fpsFactor = when {
+            frameRate >= 55 -> 1.48f
+            frameRate <= 25 -> 0.85f
+            else -> 1.00f
+        }
+        val codecFactor = when (codec) {
+            ExportCodec.H264 -> 1.00f
+            ExportCodec.HEVC -> 0.72f
+        }
+        val raw = 12.0f * pixelFactor * fpsFactor * codecFactor * tierMultiplier
+        return raw.roundToInt().coerceIn(2, 80)
+    }
+
+    fun tierBitrates(aspectRatio: AspectRatio = AspectRatio.LANDSCAPE_16_9): List<Int> = listOf(
+        recommendedBitrateMbps(0.58f, aspectRatio),
+        recommendedBitrateMbps(1.00f, aspectRatio),
+        recommendedBitrateMbps(1.55f, aspectRatio),
+        recommendedBitrateMbps(2.25f, aspectRatio)
+    )
+
+    fun sliderRange(aspectRatio: AspectRatio = AspectRatio.LANDSCAPE_16_9): ClosedFloatingPointRange<Float> {
+        val minVal = recommendedBitrateMbps(0.32f, aspectRatio).coerceAtLeast(2).toFloat()
+        val maxVal = recommendedBitrateMbps(2.75f, aspectRatio).coerceIn(16, 80).toFloat()
+        return minVal..maxVal.coerceAtLeast(minVal + 6f)
+    }
+
+    fun withAdaptedBitrate(
+        resolution: ExportResolution = this.resolution,
+        frameRate: Int = this.frameRate,
+        codec: ExportCodec = this.codec,
+        aspectRatio: AspectRatio = AspectRatio.LANDSCAPE_16_9
+    ): ExportSettings {
+        val prevStandard = recommendedBitrateMbps(1.0f, aspectRatio).coerceAtLeast(2).toFloat()
+        val qualityRatio = (this.bitrateMbps / prevStandard).coerceIn(0.35f, 2.60f)
+        val updated = copy(resolution = resolution, frameRate = frameRate, codec = codec)
+        val nextBitrate = updated.recommendedBitrateMbps(qualityRatio, aspectRatio)
+        return updated.copy(bitrateMbps = nextBitrate)
+    }
+
+    fun estimateSizeMb(
+        durationMs: Long,
+        hasAudio: Boolean = true,
+        aspectRatio: AspectRatio = AspectRatio.LANDSCAPE_16_9
+    ): Float {
+        val seconds = (durationMs / 1000.0).coerceAtLeast(0.5)
+        val vbrEfficiency = when (codec) {
+            ExportCodec.H264 -> 0.965
+            ExportCodec.HEVC -> 0.945
+        }
+        val videoBps = bitrateMbps * 1_000_000.0 * vbrEfficiency
+        val audioBps = if (hasAudio) audioBitrateKbps * 1_000.0 else 0.0
+        val payloadBytes = ((videoBps + audioBps) * seconds) / 8.0
+        val muxOverheadBytes = payloadBytes * 0.012 + 49_152.0
+        return ((payloadBytes + muxOverheadBytes) / (1024.0 * 1024.0)).toFloat()
     }
 }
 

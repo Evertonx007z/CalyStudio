@@ -226,4 +226,34 @@ class TimelineEngineTest {
         assertEquals(26_500L, stretchedBoth.timelineDurationMs)
         assertEquals(listOf(2_500L), stretchedBoth.allKeyframeTimestampsMs())
     }
+
+    @Test
+    fun exportSizeEstimateScalesWithResolutionFpsAndCodec() {
+        val base1080p30 = com.caly.studio.core.model.ExportSettings(
+            resolution = com.caly.studio.core.model.ExportResolution.FHD_1080P,
+            frameRate = 30,
+            codec = com.caly.studio.core.model.ExportCodec.H264,
+            bitrateMbps = 12
+        )
+        val hd720p24 = base1080p30.withAdaptedBitrate(
+            resolution = com.caly.studio.core.model.ExportResolution.HD_720P,
+            frameRate = 24
+        )
+        val uhd4k60 = base1080p30.withAdaptedBitrate(
+            resolution = com.caly.studio.core.model.ExportResolution.UHD_4K,
+            frameRate = 60
+        )
+        val uhd4k60Hevc = uhd4k60.withAdaptedBitrate(
+            codec = com.caly.studio.core.model.ExportCodec.HEVC
+        )
+
+        val size720 = hd720p24.estimateSizeMb(31_100L)
+        val size1080 = base1080p30.estimateSizeMb(31_100L)
+        val size4k = uhd4k60.estimateSizeMb(31_100L)
+        val size4kHevc = uhd4k60Hevc.estimateSizeMb(31_100L)
+
+        assertTrue(size720 < size1080)
+        assertTrue(size1080 < size4k)
+        assertTrue(size4kHevc < size4k)
+    }
 }
