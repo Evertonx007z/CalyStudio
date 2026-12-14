@@ -213,6 +213,7 @@ fun MultiTrackTimeline(
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var viewportWindowLeft by remember { mutableFloatStateOf(0f) }
     var viewportWidthPx by remember { mutableFloatStateOf(1f) }
+    var openTrackMenuId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hScroll) {
         snapshotFlow { hScroll.value to hScroll.isScrollInProgress }
@@ -318,30 +319,35 @@ fun MultiTrackTimeline(
         }
     }
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            .pointerInput(pixelsPerSecond) {
-                detectTransformGestures { _, _, zoom, _ ->
-                    if (dragController.activeClipId == null && abs(zoom - 1f) > 0.01f) {
-                        onZoomChange(pixelsPerSecond * zoom)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(pixelsPerSecond) {
+                    detectTransformGestures { _, _, zoom, _ ->
+                        if (dragController.activeClipId == null && abs(zoom - 1f) > 0.01f) {
+                            onZoomChange(pixelsPerSecond * zoom)
+                        }
                     }
                 }
+        ) {
+            if (!prefs.leftHandedMode) {
+                ExpressiveTrackRail(
+                    tracks = project.tracks,
+                    rulerHeightDp = rulerHeightDp,
+                    trackHeight = trackHeight,
+                    railWidthDp = headerWidthDp,
+                    vScroll = vScroll,
+                    openTrackMenuId = openTrackMenuId,
+                    onToggleTrackMenu = { id ->
+                        openTrackMenuId = if (openTrackMenuId == id) null else id
+                    }
+                )
             }
-    ) {
-        if (!prefs.leftHandedMode) {
-            ExpressiveTrackRail(
-                tracks = project.tracks,
-                rulerHeightDp = rulerHeightDp,
-                trackHeight = trackHeight,
-                railWidthDp = headerWidthDp,
-                vScroll = vScroll,
-                onToggleMute = onToggleTrackMute,
-                onToggleLock = onToggleTrackLock,
-                onToggleVisibility = onToggleTrackVisibility
-            )
-        }
 
         BoxWithConstraints(
             modifier = Modifier
@@ -662,18 +668,167 @@ fun MultiTrackTimeline(
             }
         }
 
-        if (prefs.leftHandedMode) {
-            ExpressiveTrackRail(
-                tracks = project.tracks,
-                rulerHeightDp = rulerHeightDp,
-                trackHeight = trackHeight,
-                railWidthDp = headerWidthDp,
-                vScroll = vScroll,
-                onToggleMute = onToggleTrackMute,
-                onToggleLock = onToggleTrackLock,
-                onToggleVisibility = onToggleTrackVisibility
+            if (prefs.leftHandedMode) {
+                ExpressiveTrackRail(
+                    tracks = project.tracks,
+                    rulerHeightDp = rulerHeightDp,
+                    trackHeight = trackHeight,
+                    railWidthDp = headerWidthDp,
+                    vScroll = vScroll,
+                    openTrackMenuId = openTrackMenuId,
+                    onToggleTrackMenu = { id ->
+                        openTrackMenuId = if (openTrackMenuId == id) null else id
+                    }
+                )
+            }
+        }
+
+        val activeMenuTrackIdx = remember(project.tracks, openTrackMenuId) {
+            if (openTrackMenuId == null) -1 else project.tracks.indexOfFirst { it.id == openTrackMenuId }
+        }
+        val activeMenuTrack = project.tracks.getOrNull(activeMenuTrackIdx)
+
+        if (activeMenuTrack != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(40f)
+                    .pointerInput(activeMenuTrack.id) {
+                        detectTapGestures { openTrackMenuId = null }
+                    }
             )
         }
+
+        AnimatedVisibility(
+            visible = activeMenuTrack != null,
+            enter = scaleIn(
+                initialScale = 0.88f,
+                animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)
+            ) + fadeIn(tween(140)),
+            exit = scaleOut(
+                targetScale = 0.90f,
+                animationSpec = CalyMotion.effectsSpring(prefs.motionPreference)
+            ) + fadeOut(tween(110)),
+            modifier = Modifier
+                .zIndex(50f)
+                .align(if (prefs.leftHandedMode) Alignment.TopEnd else Alignment.TopStart)
+                .padding(
+                    start = if (prefs.leftHandedMode) 12.dp else headerWidthDp + 8.dp,
+                    end = if (prefs.leftHandedMode) headerWidthDp + 8.dp else 12.dp,
+                    top = (rulerHeightDp + 10.dp)
+                )
+        ) {
+            val menuTrack = activeMenuTrack ?: return@AnimatedVisibility
+            val menuAccent = Color(menuTrack.accentColorArgb)
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 10.dp,
+                shadowElevation = 12.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    menuAccent.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier.width(204.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(menuAccent)
+                        )
+                        Text(
+                            text = menuTrack.name,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    TrackMenuOptionRow(
+                        icon = if (menuTrack.isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        label = if (menuTrack.isMuted) "Ativar áudio" else "Mutar trilha",
+                        active = menuTrack.isMuted,
+                        onClick = {
+                            openTrackMenuId = null
+                            onToggleTrackMute(menuTrack.id)
+                        }
+                    )
+                    if (menuTrack.type != TrackType.AUDIO) {
+                        TrackMenuOptionRow(
+                            icon = if (menuTrack.isVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            label = if (menuTrack.isVisible) "Ocultar trilha" else "Mostrar trilha",
+                            active = !menuTrack.isVisible,
+                            onClick = {
+                                openTrackMenuId = null
+                                onToggleTrackVisibility(menuTrack.id)
+                            }
+                        )
+                    }
+                    TrackMenuOptionRow(
+                        icon = if (menuTrack.isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        label = if (menuTrack.isLocked) "Destravar trilha" else "Travar trilha",
+                        active = menuTrack.isLocked,
+                        onClick = {
+                            openTrackMenuId = null
+                            onToggleTrackLock(menuTrack.id)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackMenuOptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val prefs = LocalStudioPreferences.current
+    val haptic = LocalHapticFeedback.current
+    val bg = if (active) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f) else Color.Transparent
+    val fg = if (active) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable {
+                if (prefs.hapticFeedbackEnabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = fg,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -684,9 +839,8 @@ private fun ExpressiveTrackRail(
     trackHeight: Dp,
     railWidthDp: Dp,
     vScroll: androidx.compose.foundation.ScrollState,
-    onToggleMute: (String) -> Unit,
-    onToggleLock: (String) -> Unit,
-    onToggleVisibility: (String) -> Unit
+    openTrackMenuId: String?,
+    onToggleTrackMenu: (String) -> Unit
 ) {
     val prefs = LocalStudioPreferences.current
     val haptic = LocalHapticFeedback.current
@@ -726,7 +880,7 @@ private fun ExpressiveTrackRail(
                 }
                 val accent = Color(track.accentColorArgb)
                 val hasStateAlert = track.isMuted || !track.isVisible || track.isLocked
-                var menuOpen by remember(track.id) { mutableStateOf(false) }
+                val menuOpen = openTrackMenuId == track.id
 
                 val interactionSource = remember { MutableInteractionSource() }
                 val pressed by interactionSource.collectIsPressedAsState()
@@ -765,109 +919,53 @@ private fun ExpressiveTrackRail(
                     else -> Icons.Rounded.AutoAwesome
                 }
 
-                Box {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(trackHeight)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                            }
-                            .clip(RoundedCornerShape(corner))
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null
-                            ) {
-                                if (prefs.hapticFeedbackEnabled) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                menuOpen = true
-                            },
-                        shape = RoundedCornerShape(corner),
-                        color = containerBg
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 6.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(trackHeight)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .clip(RoundedCornerShape(corner))
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null
                         ) {
-                            AnimatedContent(
-                                targetState = trackIcon,
-                                transitionSpec = { (scaleIn() + fadeIn()) togetherWith (scaleOut() + fadeOut()) },
-                                label = "railIcon"
-                            ) { icon ->
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = shortCode,
-                                    tint = iconTint,
-                                    modifier = Modifier.size(17.dp)
-                                )
+                            if (prefs.hapticFeedbackEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = shortCode,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (hasStateAlert) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    val focusManager = LocalFocusManager.current
-                    val keyboardController = LocalSoftwareKeyboardController.current
-                    fun dismissTrackMenu() {
-                        menuOpen = false
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { dismissTrackMenu() }
+                            onToggleTrackMenu(track.id)
+                        },
+                    shape = RoundedCornerShape(corner),
+                    color = containerBg
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(if (track.isMuted) "Ativar áudio" else "Mutar trilha") },
-                            leadingIcon = {
-                                Icon(
-                                    if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                                    null
-                                )
-                            },
-                            onClick = {
-                                dismissTrackMenu()
-                                onToggleMute(track.id)
-                            }
-                        )
-                        if (track.type != TrackType.AUDIO) {
-                            DropdownMenuItem(
-                                text = { Text(if (track.isVisible) "Ocultar trilha" else "Mostrar trilha") },
-                                leadingIcon = {
-                                    Icon(
-                                        if (track.isVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        null
-                                    )
-                                },
-                                onClick = {
-                                    dismissTrackMenu()
-                                    onToggleVisibility(track.id)
-                                }
+                        AnimatedContent(
+                            targetState = trackIcon,
+                            transitionSpec = { (scaleIn() + fadeIn()) togetherWith (scaleOut() + fadeOut()) },
+                            label = "railIcon"
+                        ) { icon ->
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = shortCode,
+                                tint = iconTint,
+                                modifier = Modifier.size(17.dp)
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text(if (track.isLocked) "Destravar trilha" else "Travar trilha") },
-                            leadingIcon = {
-                                Icon(
-                                    if (track.isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                                    null
-                                )
-                            },
-                            onClick = {
-                                dismissTrackMenu()
-                                onToggleLock(track.id)
-                            }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = shortCode,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (hasStateAlert) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

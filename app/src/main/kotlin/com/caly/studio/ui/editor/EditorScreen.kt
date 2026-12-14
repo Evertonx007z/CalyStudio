@@ -254,6 +254,8 @@ fun EditorScreen(
     }
     var statusBannerText by remember { mutableStateOf<String?>(null) }
     var statusBannerNonce by remember { mutableStateOf(0) }
+    var showAspectMenu by remember { mutableStateOf(false) }
+    var showAddTrackMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusBannerNonce) {
         if (statusBannerText != null) {
@@ -680,7 +682,10 @@ fun EditorScreen(
                     onBack = onBack,
                     onUndo = onUndo,
                     onRedo = onRedo,
-                    onSetAspectRatio = onSetAspectRatio,
+                    onToggleAspectMenu = {
+                        showAddTrackMenu = false
+                        showAspectMenu = !showAspectMenu
+                    },
                     onOpenExport = { onShowExport(true) }
                 )
 
@@ -1093,51 +1098,15 @@ fun EditorScreen(
                                                     active = false,
                                                     onClick = onSplit
                                                 )
-                                                var trackMenu by remember { mutableStateOf(false) }
-                                                Box {
-                                                    ExpressiveToolbarItem(
-                                                        icon = Icons.Rounded.Layers,
-                                                        label = stringResource(R.string.editor_add_track),
-                                                        active = trackMenu,
-                                                        onClick = { trackMenu = true }
-                                                    )
-                                                    DropdownMenu(
-                                                        expanded = trackMenu,
-                                                        onDismissRequest = {
-                                                            trackMenu = false
-                                                            focusManager.clearFocus(force = true)
-                                                            keyboardController?.hide()
-                                                        }
-                                                    ) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("+ Vídeo") },
-                                                            onClick = {
-                                                                trackMenu = false
-                                                                focusManager.clearFocus(force = true)
-                                                                keyboardController?.hide()
-                                                                onAddTrack(TrackType.VIDEO)
-                                                            }
-                                                        )
-                                                        DropdownMenuItem(
-                                                            text = { Text("+ Overlay") },
-                                                            onClick = {
-                                                                trackMenu = false
-                                                                focusManager.clearFocus(force = true)
-                                                                keyboardController?.hide()
-                                                                onAddTrack(TrackType.OVERLAY)
-                                                            }
-                                                        )
-                                                        DropdownMenuItem(
-                                                            text = { Text("+ Áudio") },
-                                                            onClick = {
-                                                                trackMenu = false
-                                                                focusManager.clearFocus(force = true)
-                                                                keyboardController?.hide()
-                                                                onAddTrack(TrackType.AUDIO)
-                                                            }
-                                                        )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Layers,
+                                                    label = stringResource(R.string.editor_add_track),
+                                                    active = showAddTrackMenu,
+                                                    onClick = {
+                                                        showAspectMenu = false
+                                                        showAddTrackMenu = !showAddTrackMenu
                                                     }
-                                                }
+                                                )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.Palette,
                                                     label = "Tema",
@@ -1148,6 +1117,114 @@ fun EditorScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAspectMenu || showAddTrackMenu) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(showAspectMenu, showAddTrackMenu) {
+                            detectTapGestures {
+                                showAspectMenu = false
+                                showAddTrackMenu = false
+                            }
+                        }
+                )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showAspectMenu,
+                enter = scaleIn(
+                    initialScale = 0.88f,
+                    animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)
+                ) + fadeIn(tween(140)),
+                exit = scaleOut(targetScale = 0.90f) + fadeOut(tween(110)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 52.dp, top = 52.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 10.dp,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AspectRatio.entries.forEach { ratio ->
+                            val selected = ratio == project.aspectRatio
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        showAspectMenu = false
+                                        onSetAspectRatio(ratio)
+                                    }
+                            ) {
+                                Text(
+                                    text = ratio.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showAddTrackMenu,
+                enter = scaleIn(
+                    initialScale = 0.88f,
+                    animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)
+                ) + fadeIn(tween(140)),
+                exit = scaleOut(targetScale = 0.90f) + fadeOut(tween(110)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 86.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 10.dp,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            TrackType.VIDEO to "+ Vídeo",
+                            TrackType.OVERLAY to "+ Overlay",
+                            TrackType.AUDIO to "+ Áudio"
+                        ).forEach { (type, label) ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        showAddTrackMenu = false
+                                        onAddTrack(type)
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                )
                             }
                         }
                     }
@@ -1211,13 +1288,9 @@ private fun EditorTopBar(
     onBack: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onSetAspectRatio: (AspectRatio) -> Unit,
+    onToggleAspectMenu: () -> Unit,
     onOpenExport: () -> Unit
 ) {
-    var aspectMenu by remember { mutableStateOf(false) }
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1241,43 +1314,21 @@ private fun EditorTopBar(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { aspectMenu = true }
-                ) {
-                    Text(
-                        text = "${project.aspectRatio.label}  •  ${project.frameRate}fps",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = aspectMenu,
-                    onDismissRequest = {
-                        aspectMenu = false
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                    }
-                ) {
-                    AspectRatio.entries.forEach { ratio ->
-                        DropdownMenuItem(
-                            text = { Text(ratio.label) },
-                            onClick = {
-                                aspectMenu = false
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                                onSetAspectRatio(ratio)
-                            }
-                        )
-                    }
-                }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleAspectMenu)
+            ) {
+                Text(
+                    text = "${project.aspectRatio.label}  •  ${project.frameRate}fps",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
             }
         }
 
