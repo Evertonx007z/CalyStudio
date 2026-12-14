@@ -110,6 +110,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.LocalStudioPreferences
@@ -929,7 +930,7 @@ private fun TimelineClipBlock(
         label = "clipBorderW"
     )
     val bodyCorner by animateDpAsState(
-        targetValue = if (showHandles) 3.dp else 14.dp,
+        targetValue = if (showHandles) 0.dp else 14.dp,
         animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
         label = "clipBodyCorner"
     )
@@ -1037,16 +1038,65 @@ private fun TimelineClipBlock(
                 }
         ) {
         if (thumbnails.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                thumbnails.forEach { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
+            if (clip.kind == MediaKind.IMAGE) {
+                val tileImage = remember(thumbnails.first()) { thumbnails.first().asImageBitmap() }
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val h = size.height.coerceAtLeast(1f)
+                    val imgW = tileImage.width.coerceAtLeast(1)
+                    val imgH = tileImage.height.coerceAtLeast(1)
+                    val imgRatio = imgW.toFloat() / imgH.toFloat()
+                    val tileRatio = imgRatio.coerceIn(0.75f, 2.2f)
+                    val tileW = (h * tileRatio).coerceAtLeast(1f)
+                    val tileWInt = tileW.roundToInt().coerceAtLeast(1)
+                    val hInt = h.roundToInt().coerceAtLeast(1)
+                    val srcW: Int
+                    val srcH: Int
+                    val srcX: Int
+                    val srcY: Int
+                    if (imgRatio > tileRatio) {
+                        srcH = imgH
+                        srcW = (imgH * tileRatio).roundToInt().coerceIn(1, imgW)
+                        srcX = (imgW - srcW) / 2
+                        srcY = 0
+                    } else {
+                        srcW = imgW
+                        srcH = (imgW / tileRatio).roundToInt().coerceIn(1, imgH)
+                        srcX = 0
+                        srcY = (imgH - srcH) / 2
+                    }
+                    var x = 0f
+                    while (x < size.width) {
+                        val xi = x.roundToInt()
+                        drawImage(
+                            image = tileImage,
+                            srcOffset = IntOffset(srcX, srcY),
+                            srcSize = IntSize(srcW, srcH),
+                            dstOffset = IntOffset(xi, 0),
+                            dstSize = IntSize(tileWInt, hInt)
+                        )
+                        if (x > 0f) {
+                            drawLine(
+                                color = Color.Black.copy(alpha = 0.28f),
+                                start = Offset(x, 0f),
+                                end = Offset(x, h),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                        x += tileW
+                    }
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    thumbnails.forEach { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    }
                 }
             }
             Box(
@@ -1212,7 +1262,7 @@ private fun TimelineClipBlock(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(handleW)
+                    .width(handleW + 1.5.dp)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
                     .background(MaterialTheme.colorScheme.primary)
@@ -1253,7 +1303,7 @@ private fun TimelineClipBlock(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(handleW)
+                    .width(handleW + 1.5.dp)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
                     .background(MaterialTheme.colorScheme.primary)
