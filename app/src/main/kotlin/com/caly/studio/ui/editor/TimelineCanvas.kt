@@ -377,44 +377,13 @@ fun MultiTrackTimeline(
 
                     Box(modifier = Modifier.width(timelineContentWidthDp + trimHandleW * 2).fillMaxHeight()) {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = trimHandleW)
-                                    .height(rulerHeightDp)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f))
-                            ) {
-                                val stepSec = when {
-                                    pixelsPerSecond >= 130f -> 1
-                                    pixelsPerSecond >= 60f -> 2
-                                    else -> 5
-                                }
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val totalSec = (totalDurationMs / 1000L).toInt()
-                                    for (sec in 0..totalSec) {
-                                        val x = sec * pixelsPerSecond
-                                        val isMajor = sec % stepSec == 0
-                                        drawLine(
-                                            color = if (isMajor) outlineColor.copy(alpha = 0.8f) else outlineColor.copy(alpha = 0.25f),
-                                            start = Offset(x, if (isMajor) size.height * 0.45f else size.height * 0.72f),
-                                            end = Offset(x, size.height),
-                                            strokeWidth = if (isMajor) 1.8f else 1f
-                                        )
-                                    }
-                                }
-                                val totalSec = (totalDurationMs / 1000L).toInt()
-                                for (sec in 0..totalSec step stepSec) {
-                                    val xPx = (sec * pixelsPerSecond).roundToInt()
-                                    Text(
-                                        text = String.format(Locale.US, "%d:%02d", sec / 60, sec % 60),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.offset { IntOffset(xPx + 4, 3) }
-                                    )
-                                }
-                            }
+                            TimelineRuler(
+                                totalDurationMs = totalDurationMs,
+                                pixelsPerSecond = pixelsPerSecond,
+                                rulerHeightDp = rulerHeightDp,
+                                trimHandleW = trimHandleW,
+                                outlineColor = outlineColor
+                            )
 
                             Box(
                                 modifier = Modifier
@@ -487,7 +456,7 @@ fun MultiTrackTimeline(
                                             allTracks = latestTracks,
                                             trackStridePx = trackHeightPx + trackSpacingPx,
                                             pixelsPerSecond = pixelsPerSecond,
-                                            playheadMs = playheadMs,
+                                            playheadMs = if (clip.hasAnyKeyframes) playheadMs else 0L,
                                             isSelected = isSelected,
                                             thumbnails = thumbnailStrips[clip.id].orEmpty(),
                                             waveform = waveforms[clip.id],
@@ -816,6 +785,58 @@ fun MultiTrackTimeline(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TimelineRuler(
+    totalDurationMs: Long,
+    pixelsPerSecond: Float,
+    rulerHeightDp: Dp,
+    trimHandleW: Dp,
+    outlineColor: Color
+) {
+    val stepSec = when {
+        pixelsPerSecond >= 130f -> 1
+        pixelsPerSecond >= 60f -> 2
+        else -> 5
+    }
+    val totalSec = (totalDurationMs / 1000L).toInt()
+    val labels = remember(totalSec, stepSec) {
+        (0..totalSec step stepSec).map { sec ->
+            sec to String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = trimHandleW)
+            .height(rulerHeightDp)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            for (sec in 0..totalSec) {
+                val x = sec * pixelsPerSecond
+                val isMajor = sec % stepSec == 0
+                drawLine(
+                    color = if (isMajor) outlineColor.copy(alpha = 0.8f) else outlineColor.copy(alpha = 0.25f),
+                    start = Offset(x, if (isMajor) size.height * 0.45f else size.height * 0.72f),
+                    end = Offset(x, size.height),
+                    strokeWidth = if (isMajor) 1.8f else 1f
+                )
+            }
+        }
+        labels.forEach { (sec, text) ->
+            val xPx = (sec * pixelsPerSecond).roundToInt()
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.offset { IntOffset(xPx + 4, 3) }
+            )
         }
     }
 }

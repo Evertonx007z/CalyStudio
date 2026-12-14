@@ -309,16 +309,16 @@ fun EditorScreen(
         }
     }
 
-    val activeBaseClip = remember(project, uiState.playheadMs) {
-        findActiveBaseVideoClip(project, uiState.playheadMs)
+    val activeBaseClip = remember(project, uiState.playheadMs, uiState.isPlaying) {
+        findActiveBaseVideoClip(project, uiState.playheadMs, uiState.isPlaying)
     }
 
-    val activeOverlayClip = remember(project, uiState.playheadMs) {
-        findActiveOverlayClip(project, uiState.playheadMs)
+    val activeOverlayClip = remember(project, uiState.playheadMs, uiState.isPlaying) {
+        findActiveOverlayClip(project, uiState.playheadMs, uiState.isPlaying)
     }
 
-    val activeAudioClip = remember(project, uiState.playheadMs) {
-        findActiveAudioClip(project, uiState.playheadMs)
+    val activeAudioClip = remember(project, uiState.playheadMs, uiState.isPlaying) {
+        findActiveAudioClip(project, uiState.playheadMs, uiState.isPlaying)
     }
 
     val activeVideoClip = activeBaseClip ?: activeOverlayClip
@@ -374,16 +374,16 @@ fun EditorScreen(
 
     LaunchedEffect(
         playerAttached,
+        activeBaseClip?.id,
         activeBaseClip?.volume,
         activeBaseClip?.isMuted,
         activeBaseClip?.keyframes,
-        uiState.playheadMs,
         project.tracks
     ) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeBaseClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-        val localMs = (uiState.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val evalVol = clip.evaluateVolumeAt(localMs)
         exoPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
     }
@@ -429,16 +429,16 @@ fun EditorScreen(
 
     LaunchedEffect(
         playerAttached,
+        activeOverlayClip?.id,
         activeOverlayClip?.volume,
         activeOverlayClip?.isMuted,
         activeOverlayClip?.keyframes,
-        uiState.playheadMs,
         project.tracks
     ) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeOverlayClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-        val localMs = (uiState.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val evalVol = clip.evaluateVolumeAt(localMs)
         overlayPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
     }
@@ -486,11 +486,11 @@ fun EditorScreen(
 
     LaunchedEffect(
         playerAttached,
+        activeAudioClip?.id,
         activeAudioClip?.volume,
         activeAudioClip?.isMuted,
         activeAudioClip?.audioConfig,
         activeAudioClip?.keyframes,
-        uiState.playheadMs,
         project.tracks
     ) {
         if (!playerAttached) return@LaunchedEffect
@@ -498,7 +498,7 @@ fun EditorScreen(
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
         val cfg = clip.audioConfig
         val muted = clip.isMuted || parentMuted
-        val localMs = (uiState.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val evalVol = clip.evaluateVolumeAt(localMs)
         liveAudioDsp.updateParameters(
             bassDb = cfg.bassDb,
@@ -516,9 +516,12 @@ fun EditorScreen(
         val player = exoPlayer
         if (uiState.isPlaying) {
             val totalDur = latestProject.totalDurationMs
+            var clockMs = latestPlayheadMs.toDouble()
             if (totalDur > 0L && latestPlayheadMs >= totalDur - 40L) {
+                clockMs = 0.0
                 latestOnSeek(0L)
                 player.seekTo(0L)
+                overlayPlayer.seekTo(0L)
                 audioPlayer.seekTo(0L)
             } else {
                 val aClip = latestActiveAudioClip
@@ -532,20 +535,69 @@ fun EditorScreen(
             player.playWhenReady = latestActiveClip != null && latestActiveClip?.kind != MediaKind.IMAGE
             overlayPlayer.playWhenReady = latestActiveOverlayClip != null && latestActiveOverlayClip?.kind != MediaKind.IMAGE
             audioPlayer.playWhenReady = latestActiveAudioClip != null
+
             var lastFrameNs = System.nanoTime()
+            var lastOverlaySyncNs = lastFrameNs
+            var lastAudioSyncNs = lastFrameNs
+            var lastBaseVol = -1f
+            var lastOvVol = -1f
+            var lastAudioFadeVol = -1f
+            var lastAudioKfGain = -1f
+
             while (isActive && latestIsPlaying) {
                 withFrameNanos { frameNs ->
-                    val dtMs = ((frameNs - lastFrameNs) / 1_000_000L).coerceIn(0L, 100L)
+                    val dtMs = ((frameNs - lastFrameNs) / 1_000_000.0).coerceIn(0.0, 64.0)
                     lastFrameNs = frameNs
                     val maxDur = latestProject.totalDurationMs.coerceAtLeast(1000L)
                     val clip = latestActiveClip
                     val oClip = latestActiveOverlayClip
                     val aClip = latestActiveAudioClip
 
+                    clockMs += dtMs
+
+                    val masterPosMs = when {
+                        clip != null && clip.kind != MediaKind.IMAGE && player.playbackState == Player.STATE_READY -> {
+                            val playerPos = player.currentPosition.coerceAtLeast(0L)
+                            (clip.startPositionMs + (playerPos / clip.speed).toLong()).toDouble()
+                        }
+                        oClip != null && oClip.kind != MediaKind.IMAGE && overlayPlayer.playbackState == Player.STATE_READY -> {
+                            val ovPos = overlayPlayer.currentPosition.coerceAtLeast(0L)
+                            (oClip.startPositionMs + (ovPos / oClip.speed).toLong()).toDouble()
+                        }
+                        aClip != null && audioPlayer.playbackState == Player.STATE_READY -> {
+                            val audioPos = audioPlayer.currentPosition.coerceAtLeast(0L)
+                            (aClip.startPositionMs + (audioPos / aClip.speed).toLong()).toDouble()
+                        }
+                        else -> null
+                    }
+
+                    if (masterPosMs != null) {
+                        val drift = masterPosMs - clockMs
+                        if (abs(drift) > 450.0) {
+                            if (masterPosMs >= clockMs - 40.0) {
+                                clockMs = masterPosMs
+                            }
+                        } else if (abs(drift) > 18.0) {
+                            clockMs += drift * 0.14
+                        }
+                    }
+
+                    if (clip != null && clip.kind != MediaKind.IMAGE && player.playbackState == Player.STATE_ENDED) {
+                        if (clockMs < clip.endPositionMs.toDouble()) {
+                            clockMs = clip.endPositionMs.toDouble() + 16.0
+                        }
+                    }
+
+                    val nextPlayheadMs = clockMs.toLong().coerceIn(0L, maxDur)
+
                     if (clip != null && clip.hasVolumeKeyframes) {
-                        val localBaseMs = (latestPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+                        val localBaseMs = (nextPlayheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
                         val baseParentMuted = latestProject.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
-                        player.volume = if (clip.isMuted || baseParentMuted) 0f else clip.evaluateVolumeAt(localBaseMs).coerceIn(0f, 1f)
+                        val targetVol = if (clip.isMuted || baseParentMuted) 0f else clip.evaluateVolumeAt(localBaseMs).coerceIn(0f, 1f)
+                        if (abs(targetVol - lastBaseVol) > 0.005f) {
+                            lastBaseVol = targetVol
+                            player.volume = targetVol
+                        }
                     }
 
                     if (oClip != null && oClip.kind != MediaKind.IMAGE) {
@@ -553,15 +605,20 @@ fun EditorScreen(
                             overlayPlayer.playWhenReady = true
                         }
                         if (oClip.hasVolumeKeyframes) {
-                            val localOvMs = (latestPlayheadMs - oClip.startPositionMs).coerceIn(0L, oClip.timelineDurationMs)
+                            val localOvMs = (nextPlayheadMs - oClip.startPositionMs).coerceIn(0L, oClip.timelineDurationMs)
                             val ovParentMuted = latestProject.tracks.firstOrNull { t -> t.clips.any { it.id == oClip.id } }?.isMuted ?: false
-                            overlayPlayer.volume = if (oClip.isMuted || ovParentMuted) 0f else oClip.evaluateVolumeAt(localOvMs).coerceIn(0f, 1f)
+                            val targetVol = if (oClip.isMuted || ovParentMuted) 0f else oClip.evaluateVolumeAt(localOvMs).coerceIn(0f, 1f)
+                            if (abs(targetVol - lastOvVol) > 0.005f) {
+                                lastOvVol = targetVol
+                                overlayPlayer.volume = targetVol
+                            }
                         }
-                        if (clip != null && overlayPlayer.playbackState == Player.STATE_READY) {
-                            val expectedOvPos = ((latestPlayheadMs - oClip.startPositionMs) * oClip.speed)
+                        if (clip != null && overlayPlayer.playbackState == Player.STATE_READY && (frameNs - lastOverlaySyncNs) > 900_000_000L) {
+                            val expectedOvPos = ((nextPlayheadMs - oClip.startPositionMs) * oClip.speed)
                                 .toLong()
                                 .coerceIn(0L, oClip.sourceSpanMs)
-                            if (abs(overlayPlayer.currentPosition - expectedOvPos) > 220L) {
+                            if (abs(overlayPlayer.currentPosition - expectedOvPos) > 360L) {
+                                lastOverlaySyncNs = frameNs
                                 overlayPlayer.seekTo(expectedOvPos)
                             }
                         }
@@ -573,26 +630,37 @@ fun EditorScreen(
                         if (!audioPlayer.playWhenReady) {
                             audioPlayer.playWhenReady = true
                         }
-                        val localAudioMs = (latestPlayheadMs - aClip.startPositionMs).coerceIn(0L, aClip.timelineDurationMs)
+                        val localAudioMs = (nextPlayheadMs - aClip.startPositionMs).coerceIn(0L, aClip.timelineDurationMs)
                         val parentMuted = latestProject.tracks.firstOrNull { t -> t.clips.any { it.id == aClip.id } }?.isMuted ?: false
-                        val fadeGain = aClip.audioConfig.evaluateFadeEnvelope(localAudioMs, aClip.timelineDurationMs)
+                        val fadeGain = if (aClip.isMuted || parentMuted) {
+                            0f
+                        } else {
+                            aClip.audioConfig.evaluateFadeEnvelope(localAudioMs, aClip.timelineDurationMs)
+                        }
+                        if (abs(fadeGain - lastAudioFadeVol) > 0.005f) {
+                            lastAudioFadeVol = fadeGain
+                            audioPlayer.volume = fadeGain
+                        }
                         if (aClip.hasVolumeKeyframes) {
                             val cfg = aClip.audioConfig
                             val evalGain = if (aClip.isMuted || parentMuted) 0f else aClip.evaluateVolumeAt(localAudioMs)
-                            liveAudioDsp.updateParameters(
-                                bassDb = cfg.bassDb,
-                                midDb = cfg.midDb,
-                                trebleDb = cfg.trebleDb,
-                                pan = cfg.pan,
-                                gain = evalGain
-                            )
+                            if (abs(evalGain - lastAudioKfGain) > 0.005f) {
+                                lastAudioKfGain = evalGain
+                                liveAudioDsp.updateParameters(
+                                    bassDb = cfg.bassDb,
+                                    midDb = cfg.midDb,
+                                    trebleDb = cfg.trebleDb,
+                                    pan = cfg.pan,
+                                    gain = evalGain
+                                )
+                            }
                         }
-                        audioPlayer.volume = if (aClip.isMuted || parentMuted) 0f else fadeGain
-                        if (clip != null && audioPlayer.playbackState == Player.STATE_READY) {
-                            val expectedAudioPos = ((latestPlayheadMs - aClip.startPositionMs) * aClip.speed)
+                        if (clip != null && audioPlayer.playbackState == Player.STATE_READY && (frameNs - lastAudioSyncNs) > 1_500_000_000L) {
+                            val expectedAudioPos = ((nextPlayheadMs - aClip.startPositionMs) * aClip.speed)
                                 .toLong()
                                 .coerceIn(0L, aClip.sourceSpanMs)
-                            if (abs(audioPlayer.currentPosition - expectedAudioPos) > 220L) {
+                            if (abs(audioPlayer.currentPosition - expectedAudioPos) > 480L) {
+                                lastAudioSyncNs = frameNs
                                 audioPlayer.seekTo(expectedAudioPos)
                             }
                         }
@@ -600,32 +668,14 @@ fun EditorScreen(
                         audioPlayer.playWhenReady = false
                     }
 
-                    val computedMs = when {
-                        clip != null && clip.kind != MediaKind.IMAGE && player.playbackState == Player.STATE_READY -> {
-                            val playerPos = player.currentPosition.coerceAtLeast(0L)
-                            clip.startPositionMs + (playerPos / clip.speed).toLong()
-                        }
-                        oClip != null && oClip.kind != MediaKind.IMAGE && overlayPlayer.playbackState == Player.STATE_READY -> {
-                            val ovPos = overlayPlayer.currentPosition.coerceAtLeast(0L)
-                            oClip.startPositionMs + (ovPos / oClip.speed).toLong()
-                        }
-                        aClip != null && audioPlayer.playbackState == Player.STATE_READY -> {
-                            val audioPos = audioPlayer.currentPosition.coerceAtLeast(0L)
-                            aClip.startPositionMs + (audioPos / aClip.speed).toLong()
-                        }
-                        else -> latestPlayheadMs + dtMs
-                    }
-
-                    if (computedMs >= maxDur || (clip != null && player.playbackState == Player.STATE_ENDED && computedMs >= maxDur - 60L)) {
+                    if (nextPlayheadMs >= maxDur) {
                         latestOnSeek(maxDur)
                         player.playWhenReady = false
                         overlayPlayer.playWhenReady = false
                         audioPlayer.playWhenReady = false
                         latestOnSetPlaying(false)
-                    } else if (clip != null && player.playbackState == Player.STATE_ENDED) {
-                        latestOnSeek((clip.endPositionMs + 20L).coerceAtMost(maxDur))
                     } else {
-                        latestOnSeek(computedMs.coerceIn(0L, maxDur))
+                        latestOnSeek(nextPlayheadMs)
                     }
                 }
             }
@@ -636,28 +686,50 @@ fun EditorScreen(
         }
     }
 
-    LaunchedEffect(uiState.playheadMs, uiState.isPlaying, activeBaseClip?.id, activeOverlayClip?.id, activeAudioClip?.id, playerAttached) {
-        if (!playerAttached) return@LaunchedEffect
+    LaunchedEffect(
+        if (uiState.isPlaying) -1L else uiState.playheadMs,
+        uiState.isPlaying,
+        activeBaseClip?.id,
+        activeOverlayClip?.id,
+        activeAudioClip?.id,
+        playerAttached
+    ) {
+        if (!playerAttached || uiState.isPlaying) return@LaunchedEffect
         val player = exoPlayer
-        if (!uiState.isPlaying) {
-            if (activeBaseClip != null && activeBaseClip.kind != MediaKind.IMAGE) {
-                val localOffset = ((uiState.playheadMs - activeBaseClip.startPositionMs) * activeBaseClip.speed)
-                    .toLong()
-                    .coerceIn(0L, activeBaseClip.sourceSpanMs)
-                player.seekTo(localOffset)
+        if (activeBaseClip != null && activeBaseClip.kind != MediaKind.IMAGE) {
+            val localOffset = ((uiState.playheadMs - activeBaseClip.startPositionMs) * activeBaseClip.speed)
+                .toLong()
+                .coerceIn(0L, activeBaseClip.sourceSpanMs)
+            player.seekTo(localOffset)
+            if (activeBaseClip.hasVolumeKeyframes) {
+                val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == activeBaseClip.id } }?.isMuted ?: false
+                val localMs = (uiState.playheadMs - activeBaseClip.startPositionMs).coerceIn(0L, activeBaseClip.timelineDurationMs)
+                player.volume = if (activeBaseClip.isMuted || parentMuted) 0f else activeBaseClip.evaluateVolumeAt(localMs).coerceIn(0f, 1f)
             }
-            if (activeOverlayClip != null && activeOverlayClip.kind != MediaKind.IMAGE) {
-                val localOffset = ((uiState.playheadMs - activeOverlayClip.startPositionMs) * activeOverlayClip.speed)
-                    .toLong()
-                    .coerceIn(0L, activeOverlayClip.sourceSpanMs)
-                overlayPlayer.seekTo(localOffset)
-            }
-            if (activeAudioClip != null) {
-                val localOffset = ((uiState.playheadMs - activeAudioClip.startPositionMs) * activeAudioClip.speed)
-                    .toLong()
-                    .coerceIn(0L, activeAudioClip.sourceSpanMs)
-                audioPlayer.seekTo(localOffset)
-            }
+        }
+        if (activeOverlayClip != null && activeOverlayClip.kind != MediaKind.IMAGE) {
+            val localOffset = ((uiState.playheadMs - activeOverlayClip.startPositionMs) * activeOverlayClip.speed)
+                .toLong()
+                .coerceIn(0L, activeOverlayClip.sourceSpanMs)
+            overlayPlayer.seekTo(localOffset)
+        }
+        if (activeAudioClip != null) {
+            val localOffset = ((uiState.playheadMs - activeAudioClip.startPositionMs) * activeAudioClip.speed)
+                .toLong()
+                .coerceIn(0L, activeAudioClip.sourceSpanMs)
+            audioPlayer.seekTo(localOffset)
+            val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == activeAudioClip.id } }?.isMuted ?: false
+            val localMs = (uiState.playheadMs - activeAudioClip.startPositionMs).coerceIn(0L, activeAudioClip.timelineDurationMs)
+            val cfg = activeAudioClip.audioConfig
+            val muted = activeAudioClip.isMuted || parentMuted
+            liveAudioDsp.updateParameters(
+                bassDb = cfg.bassDb,
+                midDb = cfg.midDb,
+                trebleDb = cfg.trebleDb,
+                pan = cfg.pan,
+                gain = if (muted) 0f else activeAudioClip.evaluateVolumeAt(localMs)
+            )
+            audioPlayer.volume = if (muted) 0f else cfg.evaluateFadeEnvelope(localMs, activeAudioClip.timelineDurationMs)
         }
     }
 
@@ -2512,33 +2584,45 @@ private fun buildPreviewColorMatrix(
     return result
 }
 
-private fun findActiveBaseVideoClip(project: CalyProject, playheadMs: Long): Clip? {
+private fun findActiveBaseVideoClip(project: CalyProject, playheadMs: Long, isPlaying: Boolean): Clip? {
     val videoTracks = project.tracks.filter {
         it.type == TrackType.VIDEO && it.isVisible
     }
     for (track in videoTracks) {
-        val hit = track.clips.firstOrNull { playheadMs in it.startPositionMs..it.endPositionMs }
-        if (hit != null) return hit
+        val strict = track.clips.firstOrNull { playheadMs >= it.startPositionMs && playheadMs < it.endPositionMs }
+        if (strict != null) return strict
+        if (!isPlaying) {
+            val edge = track.clips.firstOrNull { playheadMs == it.endPositionMs }
+            if (edge != null) return edge
+        }
     }
     return null
 }
 
-private fun findActiveOverlayClip(project: CalyProject, playheadMs: Long): Clip? {
+private fun findActiveOverlayClip(project: CalyProject, playheadMs: Long, isPlaying: Boolean): Clip? {
     val overlayTracks = project.tracks.filter {
         it.type == TrackType.OVERLAY && it.isVisible
     }
     for (track in overlayTracks) {
-        val hit = track.clips.firstOrNull { playheadMs in it.startPositionMs..it.endPositionMs }
-        if (hit != null) return hit
+        val strict = track.clips.firstOrNull { playheadMs >= it.startPositionMs && playheadMs < it.endPositionMs }
+        if (strict != null) return strict
+        if (!isPlaying) {
+            val edge = track.clips.firstOrNull { playheadMs == it.endPositionMs }
+            if (edge != null) return edge
+        }
     }
     return null
 }
 
-private fun findActiveAudioClip(project: CalyProject, playheadMs: Long): Clip? {
+private fun findActiveAudioClip(project: CalyProject, playheadMs: Long, isPlaying: Boolean): Clip? {
     val audioTracks = project.tracks.filter { it.type == TrackType.AUDIO && !it.isMuted }
     for (track in audioTracks) {
-        val hit = track.clips.firstOrNull { playheadMs in it.startPositionMs..it.endPositionMs }
-        if (hit != null) return hit
+        val strict = track.clips.firstOrNull { playheadMs >= it.startPositionMs && playheadMs < it.endPositionMs }
+        if (strict != null) return strict
+        if (!isPlaying) {
+            val edge = track.clips.firstOrNull { playheadMs == it.endPositionMs }
+            if (edge != null) return edge
+        }
     }
     return null
 }
