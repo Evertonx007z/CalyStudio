@@ -18,7 +18,8 @@ import kotlin.math.tanh
 @UnstableApi
 class CalyAudioDspProcessor(
     private val applyFadeEnvelope: Boolean = false,
-    private val clipDurationMs: Long = 0L
+    private val clipDurationMs: Long = 0L,
+    private val volumeEvaluator: ((Long) -> Float)? = null
 ) : BaseAudioProcessor() {
 
     @Volatile private var bassDb: Float = 0f
@@ -101,8 +102,9 @@ class CalyAudioDspProcessor(
         val panActive = abs(pan) > 0.01f && channelCount == 2
         val gainActive = abs(gain - 1f) > 0.01f
         val fadeActive = applyFadeEnvelope && (fadeInMs > 0L || fadeOutMs > 0L) && clipDurationMs > 0L
+        val keyframeVolActive = volumeEvaluator != null
 
-        if (!eqActive && !panActive && !gainActive && !fadeActive) {
+        if (!eqActive && !panActive && !gainActive && !fadeActive && !keyframeVolActive) {
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
@@ -131,9 +133,15 @@ class CalyAudioDspProcessor(
         val mC = midCoeffs
         val hC = highCoeffs
         val invRateMs = 1000.0 / sampleRate.toDouble()
+        val evaluator = volumeEvaluator
+        var cachedKfGain = currentGain
 
         for (f in 0 until frameCount) {
-            var envGain = currentGain
+            if (evaluator != null && (f and 63) == 0) {
+                val tMs = ((processedFrames + f) * invRateMs).toLong()
+                cachedKfGain = evaluator(tMs).coerceIn(0f, 2f)
+            }
+            var envGain = if (evaluator != null) cachedKfGain else currentGain
             if (fadeActive) {
                 val tMs = ((processedFrames + f) * invRateMs).toLong()
                 if (fadeInMs > 0L && tMs < fadeInMs) {

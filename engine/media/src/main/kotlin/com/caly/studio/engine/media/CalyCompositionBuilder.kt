@@ -33,13 +33,13 @@ object CalyCompositionBuilder {
 
         val sortedVideoClips = videoTrack.clips.sortedBy { it.startPositionMs }
         val videoTrackHasAudio = !videoTrack.isMuted && sortedVideoClips.any {
-            !it.isMuted && it.volume > 0.01f && it.kind != MediaKind.IMAGE
+            !it.isMuted && (it.volume > 0.01f || it.hasVolumeKeyframes) && it.kind != MediaKind.IMAGE
         }
         val videoItems = sortedVideoClips.map { clip ->
             buildEditedMediaItem(
                 clip = clip,
                 sequenceHasAudio = videoTrackHasAudio,
-                clipAudioMuted = videoTrack.isMuted || clip.isMuted || clip.volume <= 0.01f,
+                clipAudioMuted = videoTrack.isMuted || clip.isMuted || (clip.volume <= 0.01f && !clip.hasVolumeKeyframes),
                 project = project,
                 targetShortEdge = targetShortEdge,
                 includeVideo = true
@@ -60,7 +60,7 @@ object CalyCompositionBuilder {
             .forEach { audioTrack ->
                 val activeAudioClips = audioTrack.clips
                     .sortedBy { it.startPositionMs }
-                    .filter { !it.isMuted && it.volume > 0.01f }
+                    .filter { !it.isMuted && (it.volume > 0.01f || it.hasVolumeKeyframes) }
                 val audioItems = activeAudioClips.map { clip ->
                     buildEditedMediaItem(
                         clip = clip,
@@ -85,6 +85,7 @@ object CalyCompositionBuilder {
                 clip.height != outH ||
                 !clip.transform.isIdentity ||
                 !clip.colorGrade.isNeutral ||
+                clip.hasAnyKeyframes ||
                 abs(clip.speed - 1f) > 0.01f
         }
 
@@ -139,10 +140,15 @@ object CalyCompositionBuilder {
                 audioProcessors += sonic
             }
             val cfg = clip.audioConfig
-            if (clipAudioMuted || cfg.hasDspActive || cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L || abs(effectiveGain - 1f) > 0.01f) {
+            if (clipAudioMuted || cfg.hasDspActive || cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L || abs(effectiveGain - 1f) > 0.01f || clip.hasVolumeKeyframes) {
                 val dsp = CalyAudioDspProcessor(
                     applyFadeEnvelope = !clipAudioMuted,
-                    clipDurationMs = clip.timelineDurationMs
+                    clipDurationMs = clip.timelineDurationMs,
+                    volumeEvaluator = if (!clipAudioMuted && clip.hasVolumeKeyframes) {
+                        { ms -> clip.evaluateVolumeAt(ms) }
+                    } else {
+                        null
+                    }
                 ).apply {
                     updateParameters(
                         bassDb = cfg.bassDb,

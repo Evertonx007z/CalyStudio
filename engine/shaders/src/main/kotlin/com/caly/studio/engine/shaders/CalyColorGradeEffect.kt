@@ -10,19 +10,25 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ClipColorGrade
 
 @UnstableApi
 class CalyColorGradeEffect(
     private val colorGrade: ClipColorGrade,
-    private val opacity: Float = 1f
+    private val opacity: Float = 1f,
+    private val animatedClip: Clip? = null
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return CalyColorGradeShaderProgram(colorGrade, opacity, useHdr)
+        return CalyColorGradeShaderProgram(colorGrade, opacity, animatedClip, useHdr)
     }
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean {
+        val hasAnimatedColorOrOpacity = animatedClip != null && (
+            animatedClip.hasColorKeyframes || animatedClip.hasTransformKeyframes
+            )
+        if (hasAnimatedColorOrOpacity) return false
         return colorGrade.isNeutral && opacity >= 0.999f
     }
 }
@@ -31,6 +37,7 @@ class CalyColorGradeEffect(
 private class CalyColorGradeShaderProgram(
     private val colorGrade: ClipColorGrade,
     private val opacity: Float,
+    private val animatedClip: Clip?,
     useHdr: Boolean
 ) : BaseGlShaderProgram(useHdr, 1) {
 
@@ -56,14 +63,17 @@ private class CalyColorGradeShaderProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
+            val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+            val grade = animatedClip?.evaluateColorGradeAt(localMs) ?: colorGrade
+            val activeOpacity = animatedClip?.evaluateTransformAt(localMs)?.opacity ?: opacity
             glProgram.use()
             glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            glProgram.setFloatUniform("uExposure", colorGrade.exposure)
-            glProgram.setFloatUniform("uContrast", colorGrade.contrast)
-            glProgram.setFloatUniform("uSaturation", colorGrade.saturation)
-            glProgram.setFloatUniform("uTemperature", colorGrade.temperature)
-            glProgram.setFloatUniform("uVignette", colorGrade.vignette)
-            glProgram.setFloatUniform("uOpacity", opacity.coerceIn(0f, 1f))
+            glProgram.setFloatUniform("uExposure", grade.exposure)
+            glProgram.setFloatUniform("uContrast", grade.contrast)
+            glProgram.setFloatUniform("uSaturation", grade.saturation)
+            glProgram.setFloatUniform("uTemperature", grade.temperature)
+            glProgram.setFloatUniform("uVignette", grade.vignette)
+            glProgram.setFloatUniform("uOpacity", activeOpacity.coerceIn(0f, 1f))
             glProgram.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()

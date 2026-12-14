@@ -21,7 +21,7 @@ object CalyEffectFactory {
         if (includePresentation) {
             val (outWidth, outHeight) = aspectRatio.resolveDimensions(targetShortEdgePx)
             val alreadyMatches = clip.width == outWidth && clip.height == outHeight
-            if (!alreadyMatches || !clip.transform.isIdentity || !clip.colorGrade.isNeutral) {
+            if (!alreadyMatches || !clip.transform.isIdentity || !clip.colorGrade.isNeutral || clip.hasAnyKeyframes) {
                 val layoutMode = when (clip.transform.scaleMode) {
                     VideoScaleMode.FIT -> Presentation.LAYOUT_SCALE_TO_FIT
                     VideoScaleMode.FILL -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
@@ -33,9 +33,10 @@ object CalyEffectFactory {
                 )
             }
         }
-        if (!clip.transform.isIdentity) {
-            val t = clip.transform
-            effects += MatrixTransformation {
+        if (!clip.transform.isIdentity || clip.hasTransformKeyframes) {
+            effects += MatrixTransformation { presentationTimeUs ->
+                val localMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
+                val t = clip.evaluateTransformAt(localMs)
                 Matrix().apply {
                     postScale(t.scale, t.scale)
                     postRotate(-t.rotationDegrees)
@@ -43,10 +44,11 @@ object CalyEffectFactory {
                 }
             }
         }
-        if (!clip.colorGrade.isNeutral || clip.transform.opacity < 0.999f) {
+        if (!clip.colorGrade.isNeutral || clip.transform.opacity < 0.999f || clip.hasColorKeyframes || clip.hasTransformKeyframes) {
             effects += CalyColorGradeEffect(
                 colorGrade = clip.colorGrade,
-                opacity = clip.transform.opacity
+                opacity = clip.transform.opacity,
+                animatedClip = if (clip.hasAnyKeyframes) clip else null
             )
         }
         return effects
