@@ -121,6 +121,7 @@ import com.caly.studio.core.model.TrackType
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import java.util.Locale
+import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -901,6 +902,9 @@ private fun TimelineClipBlock(
     )
     val widthPx = ((clip.timelineDurationMs / 1000f) * pixelsPerSecond).coerceAtLeast(with(density) { 42.dp.toPx() })
     val widthDp = with(density) { widthPx.toDp() }
+    val handleW = 16.dp
+    val handleWPx = with(density) { handleW.toPx() }
+    val showHandles = isSelected && !track.isLocked
 
     var clipWindowLeft by remember(clip.id) { mutableFloatStateOf(0f) }
 
@@ -924,6 +928,11 @@ private fun TimelineClipBlock(
         animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
         label = "clipBorderW"
     )
+    val bodyCorner by animateDpAsState(
+        targetValue = if (showHandles) 3.dp else 14.dp,
+        animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
+        label = "clipBodyCorner"
+    )
     val liftScale by animateFloatAsState(
         targetValue = if (isLifted) 1.04f else 1f,
         animationSpec = CalyMotion.snappyPressSpring(prefs.motionPreference),
@@ -932,95 +941,101 @@ private fun TimelineClipBlock(
 
     Box(
         modifier = Modifier
-            .offset { IntOffset(effectiveLeftPx.roundToInt(), topPx.roundToInt()) }
-            .width(widthDp)
+            .zIndex(if (isLifted) 20f else if (isSelected) 10f else 1f)
+            .offset { IntOffset((effectiveLeftPx - handleWPx).roundToInt(), topPx.roundToInt()) }
+            .width(widthDp + handleW * 2)
             .height(trackHeight)
-            .onGloballyPositioned { coords ->
-                clipWindowLeft = coords.positionInWindow().x
-            }
             .graphicsLayer {
                 scaleX = liftScale
                 scaleY = liftScale
             }
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(track.accentColorArgb).copy(alpha = if (clip.kind == MediaKind.AUDIO) 0.28f else 0.22f))
-            .border(borderWidth, borderColor, RoundedCornerShape(16.dp))
-            .pointerInput(clip.id) {
-                detectTapGestures {
-                    if (prefs.hapticFeedbackEnabled) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                    latestOnSelect()
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = handleW)
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    clipWindowLeft = coords.positionInWindow().x
                 }
-            }
-            .pointerInput(clip.id) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { startOffset ->
-                        if (latestTrack.isLocked) return@detectDragGesturesAfterLongPress
+                .clip(RoundedCornerShape(bodyCorner))
+                .background(Color(track.accentColorArgb).copy(alpha = if (clip.kind == MediaKind.AUDIO) 0.28f else 0.22f))
+                .border(borderWidth, borderColor, RoundedCornerShape(bodyCorner))
+                .pointerInput(clip.id) {
+                    detectTapGestures {
                         if (prefs.hapticFeedbackEnabled) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         latestOnSelect()
-                        dragController.originStartMs = latestClip.startPositionMs
-                        dragController.originScrollPx = currentScrollPxProvider()
-                        dragController.originTrackIndex = latestTrackIndex
-                        dragController.targetTrackId = latestTrack.id
-                        dragController.fingerAccumX = 0f
-                        dragController.fingerAccumY = 0f
-                        dragController.fingerViewportX = (clipWindowLeft + startOffset.x) - latestViewportLeft
-                        dragController.activeClipId = latestClip.id
-                    },
-                    onDragCancel = {
-                        dragController.activeClipId = null
-                        dragController.autoScrollEdge = 0
-                        dragController.hoveredAudioTrackId = null
-                        onDragEndedWithoutMove()
-                    },
-                    onDragEnd = {
-                        if (dragController.activeClipId != latestClip.id) return@detectDragGesturesAfterLongPress
-                        val totalShiftPx = dragController.fingerAccumX + (currentScrollPxProvider() - dragController.originScrollPx)
-                        val desiredStartMs = (dragController.originStartMs + (totalShiftPx / latestPps * 1000f).toLong())
-                            .coerceAtLeast(0L)
-                        val hoveredAudioId = dragController.hoveredAudioTrackId
-                        val targetId = dragController.targetTrackId
-                        dragController.activeClipId = null
-                        dragController.autoScrollEdge = 0
-                        dragController.hoveredAudioTrackId = null
-                        if (hoveredAudioId != null && latestClip.kind == MediaKind.VIDEO) {
-                            latestOnConvertToAudio(hoveredAudioId, desiredStartMs)
-                        } else {
-                            latestOnMove(targetId, desiredStartMs, true)
-                        }
-                    },
-                    onDrag = { change, dragAmount ->
-                        if (dragController.activeClipId != latestClip.id) return@detectDragGesturesAfterLongPress
-                        change.consume()
-                        dragController.fingerAccumX += dragAmount.x
-                        dragController.fingerAccumY += dragAmount.y
-                        dragController.fingerViewportX = (clipWindowLeft + change.position.x) - latestViewportLeft
-
-                        val trackOffset = (dragController.fingerAccumY / trackStridePx).roundToInt()
-                        val targetIdx = (dragController.originTrackIndex + trackOffset)
-                            .coerceIn(0, latestAllTracks.lastIndex)
-                        val hoveredTrack = latestAllTracks[targetIdx]
-
-                        if (latestClip.kind == MediaKind.VIDEO && hoveredTrack.type == TrackType.AUDIO && !hoveredTrack.isLocked) {
-                            if (dragController.hoveredAudioTrackId != hoveredTrack.id && prefs.hapticFeedbackEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+                .pointerInput(clip.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { startOffset ->
+                            if (latestTrack.isLocked) return@detectDragGesturesAfterLongPress
+                            if (prefs.hapticFeedbackEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
-                            dragController.hoveredAudioTrackId = hoveredTrack.id
-                        } else {
+                            latestOnSelect()
+                            dragController.originStartMs = latestClip.startPositionMs
+                            dragController.originScrollPx = currentScrollPxProvider()
+                            dragController.originTrackIndex = latestTrackIndex
+                            dragController.targetTrackId = latestTrack.id
+                            dragController.fingerAccumX = 0f
+                            dragController.fingerAccumY = 0f
+                            dragController.fingerViewportX = (clipWindowLeft + startOffset.x) - latestViewportLeft
+                            dragController.activeClipId = latestClip.id
+                        },
+                        onDragCancel = {
+                            dragController.activeClipId = null
+                            dragController.autoScrollEdge = 0
                             dragController.hoveredAudioTrackId = null
-                            dragController.targetTrackId = hoveredTrack.id
+                            onDragEndedWithoutMove()
+                        },
+                        onDragEnd = {
+                            if (dragController.activeClipId != latestClip.id) return@detectDragGesturesAfterLongPress
                             val totalShiftPx = dragController.fingerAccumX + (currentScrollPxProvider() - dragController.originScrollPx)
                             val desiredStartMs = (dragController.originStartMs + (totalShiftPx / latestPps * 1000f).toLong())
                                 .coerceAtLeast(0L)
-                            latestOnMove(dragController.targetTrackId, desiredStartMs, false)
+                            val hoveredAudioId = dragController.hoveredAudioTrackId
+                            val targetId = dragController.targetTrackId
+                            dragController.activeClipId = null
+                            dragController.autoScrollEdge = 0
+                            dragController.hoveredAudioTrackId = null
+                            if (hoveredAudioId != null && latestClip.kind == MediaKind.VIDEO) {
+                                latestOnConvertToAudio(hoveredAudioId, desiredStartMs)
+                            } else {
+                                latestOnMove(targetId, desiredStartMs, true)
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            if (dragController.activeClipId != latestClip.id) return@detectDragGesturesAfterLongPress
+                            change.consume()
+                            dragController.fingerAccumX += dragAmount.x
+                            dragController.fingerAccumY += dragAmount.y
+                            dragController.fingerViewportX = (clipWindowLeft + change.position.x) - latestViewportLeft
+
+                            val trackOffset = (dragController.fingerAccumY / trackStridePx).roundToInt()
+                            val targetIdx = (dragController.originTrackIndex + trackOffset)
+                                .coerceIn(0, latestAllTracks.lastIndex)
+                            val hoveredTrack = latestAllTracks[targetIdx]
+
+                            if (latestClip.kind == MediaKind.VIDEO && hoveredTrack.type == TrackType.AUDIO && !hoveredTrack.isLocked) {
+                                if (dragController.hoveredAudioTrackId != hoveredTrack.id && prefs.hapticFeedbackEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                dragController.hoveredAudioTrackId = hoveredTrack.id
+                            } else {
+                                dragController.hoveredAudioTrackId = null
+                                dragController.targetTrackId = hoveredTrack.id
+                                val totalShiftPx = dragController.fingerAccumX + (currentScrollPxProvider() - dragController.originScrollPx)
+                                val desiredStartMs = (dragController.originStartMs + (totalShiftPx / latestPps * 1000f).toLong())
+                                    .coerceAtLeast(0L)
+                                latestOnMove(dragController.targetTrackId, desiredStartMs, false)
+                            }
                         }
-                    }
-                )
-            }
-    ) {
+                    )
+                }
+        ) {
         if (thumbnails.isNotEmpty()) {
             Row(modifier = Modifier.fillMaxSize()) {
                 thumbnails.forEach { bmp ->
@@ -1148,7 +1163,7 @@ private fun TimelineClipBlock(
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(horizontal = if (isSelected) 20.dp else 8.dp, vertical = 4.dp),
+                .padding(horizontal = 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1190,28 +1205,36 @@ private fun TimelineClipBlock(
                 }
             }
         }
+        }
 
-        if (isSelected && !track.isLocked) {
-            var leftTrimAcc by remember(clip.id) { mutableFloatStateOf(0f) }
+        if (showHandles) {
+            var leftTrimDragRemainder by remember(clip.id) { mutableFloatStateOf(0f) }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(16.dp)
+                    .width(handleW)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
                     .background(MaterialTheme.colorScheme.primary)
                     .pointerInput(clip.id, pixelsPerSecond) {
                         detectHorizontalDragGestures(
-                            onDragStart = { leftTrimAcc = 0f },
+                            onDragStart = { leftTrimDragRemainder = 0f },
+                            onDragCancel = {
+                                leftTrimDragRemainder = 0f
+                                onTrimStart(0L, true)
+                            },
                             onDragEnd = {
-                                val ms = ((leftTrimAcc / pixelsPerSecond) * 1000f).toLong()
-                                onTrimStart(ms, true)
-                                leftTrimAcc = 0f
+                                leftTrimDragRemainder = 0f
+                                onTrimStart(0L, true)
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
-                                leftTrimAcc += dragAmount
-                                val stepMs = ((dragAmount / pixelsPerSecond) * 1000f).toLong()
-                                if (stepMs != 0L) onTrimStart(stepMs, false)
+                                leftTrimDragRemainder += dragAmount
+                                val stepMs = ((leftTrimDragRemainder / pixelsPerSecond) * 1000f).toLong()
+                                if (stepMs != 0L) {
+                                    leftTrimDragRemainder -= (stepMs / 1000f) * pixelsPerSecond
+                                    onTrimStart(stepMs, false)
+                                }
                             }
                         )
                     },
@@ -1226,26 +1249,33 @@ private fun TimelineClipBlock(
                 )
             }
 
-            var rightTrimAcc by remember(clip.id) { mutableFloatStateOf(0f) }
+            var rightTrimDragRemainder by remember(clip.id) { mutableFloatStateOf(0f) }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(16.dp)
+                    .width(handleW)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
                     .background(MaterialTheme.colorScheme.primary)
                     .pointerInput(clip.id, pixelsPerSecond) {
                         detectHorizontalDragGestures(
-                            onDragStart = { rightTrimAcc = 0f },
+                            onDragStart = { rightTrimDragRemainder = 0f },
+                            onDragCancel = {
+                                rightTrimDragRemainder = 0f
+                                onTrimEnd(0L, true)
+                            },
                             onDragEnd = {
-                                val ms = ((rightTrimAcc / pixelsPerSecond) * 1000f).toLong()
-                                onTrimEnd(ms, true)
-                                rightTrimAcc = 0f
+                                rightTrimDragRemainder = 0f
+                                onTrimEnd(0L, true)
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
-                                rightTrimAcc += dragAmount
-                                val stepMs = ((dragAmount / pixelsPerSecond) * 1000f).toLong()
-                                if (stepMs != 0L) onTrimEnd(stepMs, false)
+                                rightTrimDragRemainder += dragAmount
+                                val stepMs = ((rightTrimDragRemainder / pixelsPerSecond) * 1000f).toLong()
+                                if (stepMs != 0L) {
+                                    rightTrimDragRemainder -= (stepMs / 1000f) * pixelsPerSecond
+                                    onTrimEnd(stepMs, false)
+                                }
                             }
                         )
                     },
@@ -1264,29 +1294,27 @@ private fun TimelineClipBlock(
         if (clip.hasAnyKeyframes) {
             val kfTimes = remember(clip.keyframes) { clip.allKeyframeTimestampsMs() }
             val localPlayheadMs = playheadMs - clip.startPositionMs
-            val primaryColor = MaterialTheme.colorScheme.primary
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val trackY = size.height - 11.dp.toPx()
-                val edgeMargin = 4.dp.toPx()
-                val maxX = (size.width - edgeMargin).coerceAtLeast(edgeMargin)
+                val trackY = size.height - 13.dp.toPx()
+                val bodyW = (size.width - handleWPx * 2f).coerceAtLeast(1f)
                 fun xForMs(ms: Long): Float =
-                    ((ms / 1000f) * pixelsPerSecond).coerceIn(edgeMargin, maxX)
+                    handleWPx + ((ms / 1000f) * pixelsPerSecond).coerceIn(0f, bodyW)
 
                 if (kfTimes.size >= 2) {
                     val startX = xForMs(kfTimes.first())
                     val endX = xForMs(kfTimes.last())
                     drawLine(
-                        color = Color.Black.copy(alpha = 0.55f),
+                        color = Color(0xFF0A0D12).copy(alpha = 0.65f),
                         start = Offset(startX, trackY),
                         end = Offset(endX, trackY),
                         strokeWidth = 4.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                     drawLine(
-                        color = Color(0xFF00E5FF).copy(alpha = 0.85f),
+                        color = Color(0xFF00E5FF).copy(alpha = 0.90f),
                         start = Offset(startX, trackY),
                         end = Offset(endX, trackY),
-                        strokeWidth = 2.dp.toPx(),
+                        strokeWidth = 1.8.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
@@ -1297,8 +1325,8 @@ private fun TimelineClipBlock(
                     val r = if (isUnderPlayhead) 6.dp.toPx() else 4.8.dp.toPx()
                     if (isUnderPlayhead) {
                         drawCircle(
-                            color = Color(0xFF00E5FF).copy(alpha = 0.38f),
-                            radius = 10.dp.toPx(),
+                            color = Color(0xFF00E5FF).copy(alpha = 0.34f),
+                            radius = 10.5.dp.toPx(),
                             center = Offset(kx, trackY)
                         )
                     }
@@ -1311,18 +1339,18 @@ private fun TimelineClipBlock(
                     }
                     drawPath(
                         path = diamond,
-                        color = Color.Black.copy(alpha = 0.78f),
-                        style = Stroke(width = 2.2.dp.toPx())
+                        color = Color(0xFF0B0E14),
+                        style = Stroke(width = 2.4.dp.toPx())
                     )
                     drawPath(
                         path = diamond,
-                        color = if (isUnderPlayhead) Color(0xFF00E5FF) else Color.White
+                        color = if (isUnderPlayhead) Color(0xFF00E5FF) else Color(0xFFF5F8FF)
                     )
-                    if (!isUnderPlayhead) {
-                        drawPath(
-                            path = diamond,
-                            color = primaryColor.copy(alpha = 0.85f),
-                            style = Stroke(width = 1.2.dp.toPx())
+                    if (isUnderPlayhead) {
+                        drawCircle(
+                            color = Color.White,
+                            radius = 1.8.dp.toPx(),
+                            center = Offset(kx, trackY)
                         )
                     }
                 }
