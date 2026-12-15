@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,13 +36,23 @@ import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.FormatLineSpacing
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.LineWeight
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RoundedCorner
+import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -896,10 +907,11 @@ internal fun TextFontInspectorBody(
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                text = "Importar .ttf",
+                                text = "Importar",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -997,11 +1009,16 @@ internal fun TextFontInspectorBody(
             }
         }
 
-        val metricOptions = listOf("Tamanho", "Peso", "Espaço", "Linha", "Curva")
-        ExpressiveSegmentedSelector(
-            options = metricOptions.indices.toList(),
-            selected = metricTab,
-            labelOf = { metricOptions[it] },
+        val metricTabs = listOf(
+            TextSubTab("Tamanho", Icons.Rounded.FormatSize),
+            TextSubTab("Peso", Icons.Rounded.LineWeight),
+            TextSubTab("Espaço", Icons.Rounded.SpaceBar),
+            TextSubTab("Linha", Icons.Rounded.FormatLineSpacing),
+            TextSubTab("Curva", Icons.Rounded.Gesture)
+        )
+        ExpressiveChipTabStrip(
+            tabs = metricTabs,
+            selectedIndex = metricTab,
             onSelect = { metricTab = it }
         )
 
@@ -1068,11 +1085,17 @@ internal fun TextStyleInspectorBody(
     var styleTab by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val styleOptions = listOf("Efeitos", "Cor", "Borda", "Sombra", "Glow", "Fundo")
-        ExpressiveSegmentedSelector(
-            options = styleOptions.indices.toList(),
-            selected = styleTab,
-            labelOf = { styleOptions[it] },
+        val styleTabs = listOf(
+            TextSubTab("Efeitos", Icons.Rounded.AutoAwesome),
+            TextSubTab("Cor", Icons.Rounded.Palette),
+            TextSubTab("Borda", Icons.Rounded.BorderColor),
+            TextSubTab("Sombra", Icons.Rounded.BlurOn),
+            TextSubTab("Glow", Icons.Rounded.Flare),
+            TextSubTab("Fundo", Icons.Rounded.RoundedCorner)
+        )
+        ExpressiveChipTabStrip(
+            tabs = styleTabs,
+            selectedIndex = styleTab,
             onSelect = { styleTab = it }
         )
 
@@ -1837,6 +1860,84 @@ private fun TextLabelToggleChip(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
             )
+        }
+    }
+}
+
+private data class TextSubTab(
+    val label: String,
+    val icon: ImageVector
+)
+
+@Composable
+private fun ExpressiveChipTabStrip(
+    tabs: List<TextSubTab>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val prefs = LocalStudioPreferences.current
+    val haptic = LocalHapticFeedback.current
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        itemsIndexed(tabs, key = { idx, t -> "${idx}_${t.label}" }) { idx, tab ->
+            val selected = idx == selectedIndex
+            val corner by animateDpAsState(
+                targetValue = if (selected) 12.dp else 18.dp,
+                animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
+                label = "subTabCorner"
+            )
+            val bg by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+                label = "subTabBg"
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+                label = "subTabFg"
+            )
+            val safeCorner = corner.coerceAtLeast(4.dp)
+
+            Surface(
+                shape = RoundedCornerShape(safeCorner),
+                color = bg,
+                border = if (!selected) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+                } else null,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(safeCorner))
+                    .clickable {
+                        if (prefs.hapticFeedbackEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onSelect(idx)
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = fg,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
     }
 }
