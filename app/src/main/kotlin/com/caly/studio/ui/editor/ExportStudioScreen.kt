@@ -383,7 +383,7 @@ private fun ExportConfigStage(
     val hasActiveAudio = remember(project.tracks) {
         project.tracks.any { track ->
             !track.isMuted && track.clips.any { clip ->
-                !clip.isMuted && clip.kind != com.caly.studio.core.model.MediaKind.IMAGE && (clip.volume > 0.01f || clip.hasVolumeKeyframes)
+                !clip.isMuted && clip.kind != com.caly.studio.core.model.MediaKind.IMAGE && clip.kind != com.caly.studio.core.model.MediaKind.TEXT && (clip.volume > 0.01f || clip.hasVolumeKeyframes)
             }
         }
     }

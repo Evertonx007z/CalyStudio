@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
@@ -1029,6 +1030,7 @@ private fun ExpressiveTrackRail(
         ) {
             var videoIdx = 0
             var overlayIdx = 0
+            var textIdx = 0
             var audioIdx = 0
             var fxIdx = 0
 
@@ -1036,6 +1038,7 @@ private fun ExpressiveTrackRail(
                 val shortCode = when (track.type) {
                     TrackType.VIDEO -> "V${++videoIdx}"
                     TrackType.OVERLAY -> "O${++overlayIdx}"
+                    TrackType.TEXT -> "T${++textIdx}"
                     TrackType.AUDIO -> "A${++audioIdx}"
                     TrackType.ADJUSTMENT -> "FX${++fxIdx}"
                 }
@@ -1076,6 +1079,7 @@ private fun ExpressiveTrackRail(
                     !track.isVisible -> Icons.Rounded.VisibilityOff
                     track.type == TrackType.VIDEO -> Icons.Rounded.Movie
                     track.type == TrackType.OVERLAY -> Icons.Rounded.Layers
+                    track.type == TrackType.TEXT -> Icons.Rounded.Title
                     track.type == TrackType.AUDIO -> Icons.Rounded.GraphicEq
                     else -> Icons.Rounded.AutoAwesome
                 }
@@ -1537,13 +1541,24 @@ private fun TimelineClipBlock(
                     tint = Color.White,
                     modifier = Modifier.size(11.dp)
                 )
+            } else if (clip.kind == MediaKind.TEXT) {
+                Icon(
+                    imageVector = Icons.Rounded.Title,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
             }
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = Color.Black.copy(alpha = 0.55f)
             ) {
                 Text(
-                    text = clip.displayName.substringBeforeLast('.'),
+                    text = if (clip.kind == MediaKind.TEXT) {
+                        clip.textConfig?.text?.replace('\n', ' ')?.ifBlank { clip.displayName } ?: clip.displayName
+                    } else {
+                        clip.displayName.substringBeforeLast('.')
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     maxLines = 1,

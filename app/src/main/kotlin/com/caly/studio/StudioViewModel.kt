@@ -26,6 +26,7 @@ import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ExportResolution
+import com.caly.studio.core.model.ClipTextConfig
 import com.caly.studio.core.model.ExportSettings
 import com.caly.studio.core.model.HardwareProfile
 import com.caly.studio.core.model.MediaKind
@@ -57,7 +58,12 @@ enum class InspectorTab {
     FADE,
     PITCH_SPEED,
     AUDIO_EQ,
-    BEATS
+    BEATS,
+    TEXT_EDIT,
+    TEXT_PRESETS,
+    TEXT_FONT,
+    TEXT_STYLE,
+    TEXT_ANIMATION
 }
 
 data class SplitEffectEvent(
@@ -532,12 +538,73 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         commitProject(TimelineEngine.addTrack(project, type))
     }
 
+    fun addTextClip(initialText: String = "Seu texto") {
+        val project = _editorState.value.project ?: return
+        val startMs = _playheadMs.value.coerceAtLeast(0L)
+        val clipId = "text_${java.util.UUID.randomUUID().toString().take(8)}"
+        val config = ClipTextConfig(text = initialText)
+        val clip = Clip(
+            id = clipId,
+            mediaUri = "caly://text/$clipId",
+            displayName = initialText,
+            kind = MediaKind.TEXT,
+            startPositionMs = startMs,
+            trimStartMs = 0L,
+            trimEndMs = 3_500L,
+            sourceDurationMs = 3_500L,
+            textConfig = config
+        )
+        val next = TimelineEngine.addClip(project, clip)
+        commitProject(next, selectClipId = clipId)
+        _editorState.value = _editorState.value.copy(
+            isPlaying = false,
+            inspectorTab = InspectorTab.TEXT_EDIT
+        )
+    }
+
+    fun importCustomFontUri(uri: Uri) {
+        val clip = _editorState.value.selectedClip ?: return
+        if (clip.kind != MediaKind.TEXT) return
+        viewModelScope.launch {
+            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val fontsDir = java.io.File(appContext.filesDir, "fonts").apply { mkdirs() }
+                    var rawName = "Fonte"
+                    appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            rawName = cursor.getString(0) ?: rawName
+                        }
+                    }
+                    val ext = rawName.substringAfterLast('.', "ttf").lowercase().takeIf { it == "ttf" || it == "otf" } ?: "ttf"
+                    val cleanBase = rawName.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9 _-]"), "").trim().ifEmpty { "Fonte" }
+                    val outFile = java.io.File(fontsDir, "${cleanBase}_${System.currentTimeMillis()}.$ext")
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        outFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                    if (outFile.length() > 0L) outFile.absolutePath to cleanBase else null
+                }.getOrNull()
+            } ?: return@launch
+            updateSelectedClip(commit = true) { c ->
+                val cfg = c.textConfig ?: ClipTextConfig()
+                c.copy(textConfig = cfg.copy(customFontPath = saved.first, customFontName = saved.second))
+            }
+        }
+    }
+
     fun selectClip(clipId: String?) {
         val prevClip = _editorState.value.selectedClip
         val nextClip = _editorState.value.project?.let { TimelineEngine.findClip(it, clipId) }
-        val prevIsAudio = prevClip?.kind == MediaKind.AUDIO
-        val nextIsAudio = nextClip?.kind == MediaKind.AUDIO
-        val keepTab = if (clipId == null || (prevClip != null && nextClip != null && prevIsAudio != nextIsAudio)) {
+        val prevGroup = when (prevClip?.kind) {
+            MediaKind.AUDIO -> 1
+            MediaKind.TEXT -> 2
+            else -> 0
+        }
+        val nextGroup = when (nextClip?.kind) {
+            MediaKind.AUDIO -> 1
+            MediaKind.TEXT -> 2
+            else -> 0
+        }
+        val keepTab = if (clipId == null || (prevClip != null && nextClip != null && prevGroup != nextGroup)) {
             InspectorTab.NONE
         } else {
             _editorState.value.inspectorTab
@@ -554,6 +621,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             selectedClipId = clipId,
             snapGuideMs = null,
             inspectorTab = InspectorTab.TRANSFORM
+        )
+    }
+
+    fun selectClipAndOpenTextEdit(clipId: String) {
+        _editorState.value = _editorState.value.copy(
+            selectedClipId = clipId,
+            snapGuideMs = null,
+            inspectorTab = InspectorTab.TEXT_EDIT
         )
     }
 

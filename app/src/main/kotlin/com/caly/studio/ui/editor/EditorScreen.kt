@@ -24,12 +24,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.media3.common.PlaybackParameters
 import com.caly.studio.engine.media.CalyAudioDspProcessor
@@ -40,6 +45,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -181,6 +188,7 @@ import com.caly.studio.core.model.VideoScaleMode
 import com.caly.studio.engine.media.ExportUiState
 import com.caly.studio.engine.media.HardwareProfileDetector
 import com.caly.studio.engine.shaders.CalyEffectFactory
+import com.caly.studio.engine.shaders.CalyTextRenderer
 import com.caly.studio.ui.home.formatTimecodeShort
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -205,8 +213,11 @@ fun EditorScreen(
     onClearSmoothScroll: () -> Unit,
     onClearSnapGuide: () -> Unit,
     onAddTrack: (TrackType) -> Unit,
+    onAddText: () -> Unit,
+    onImportFont: (Uri) -> Unit,
     onSelectClip: (String?) -> Unit,
     onSelectAndOpenTransform: (String) -> Unit,
+    onSelectAndOpenTextEdit: (String) -> Unit,
     onSetInspectorTab: (InspectorTab) -> Unit,
     onSplit: () -> Unit,
     onSplitEffectFinished: () -> Unit,
@@ -296,6 +307,12 @@ fun EditorScreen(
         if (uris.isNotEmpty()) onImportMedia(uris, MediaKind.AUDIO, false)
     }
 
+    val fontPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportFont(uri)
+    }
+
     val previewShortEdge = remember(prefs.performanceMode, hardwareProfile) {
         HardwareProfileDetector.resolvePreviewShortEdge(prefs.performanceMode, hardwareProfile)
     }
@@ -335,6 +352,10 @@ fun EditorScreen(
 
     val activeAudioClip by remember(project, uiState.isPlaying) {
         derivedStateOf { findActiveAudioClip(project, playheadState.longValue, uiState.isPlaying) }
+    }
+
+    val activeTextClips by remember(project, uiState.isPlaying) {
+        derivedStateOf { findActiveTextClips(project, playheadState.longValue, uiState.isPlaying) }
     }
 
     val activeVideoClip = activeBaseClip ?: activeOverlayClip
@@ -819,9 +840,9 @@ fun EditorScreen(
                             .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val manipClip = uiState.selectedClip?.takeIf {
-                            it.id == activeOverlayClip?.id || it.id == activeBaseClip?.id
-                        } ?: activeOverlayClip ?: activeBaseClip
+                        val manipClip = uiState.selectedClip?.takeIf { sel ->
+                            activeTextClips.any { it.id == sel.id } || sel.id == activeOverlayClip?.id || sel.id == activeBaseClip?.id
+                        } ?: activeTextClips.lastOrNull() ?: activeOverlayClip ?: activeBaseClip
                         PreviewStage(
                             exoPlayer = if (playerAttached) exoPlayer else null,
                             overlayPlayer = if (playerAttached) overlayPlayer else null,
@@ -829,6 +850,7 @@ fun EditorScreen(
                             playheadMsProvider = playheadProvider,
                             baseClip = activeBaseClip,
                             overlayClip = activeOverlayClip,
+                            textClips = activeTextClips,
                             manipulatedClip = manipClip,
                             showSafeGuides = prefs.showSafeGuides,
                             showTransformHandles = (uiState.inspectorTab == InspectorTab.TRANSFORM || uiState.inspectorTab == InspectorTab.KEYFRAMES) && manipClip != null,
@@ -836,6 +858,9 @@ fun EditorScreen(
                             isPortraitWideAdaptive = false,
                             onTapClipToAdjust = { clipId ->
                                 onSelectAndOpenTransform(clipId)
+                            },
+                            onDoubleTapTextToEdit = { clipId ->
+                                onSelectAndOpenTextEdit(clipId)
                             },
                             onTransformChange = { clipId, commit, updater ->
                                 if (uiState.selectedClipId != clipId) {
@@ -850,12 +875,17 @@ fun EditorScreen(
                         ClipInspectorPanel(
                             clip = uiState.selectedClip,
                             tab = if (uiState.inspectorTab == InspectorTab.NONE) {
-                                if (uiState.selectedClip?.kind == MediaKind.AUDIO) InspectorTab.FADE else InspectorTab.COLOR
+                                when (uiState.selectedClip?.kind) {
+                                    MediaKind.AUDIO -> InspectorTab.FADE
+                                    MediaKind.TEXT -> InspectorTab.TEXT_PRESETS
+                                    else -> InspectorTab.COLOR
+                                }
                             } else {
                                 uiState.inspectorTab
                             },
                             playheadMs = playheadState.longValue,
                             onUpdateClip = onUpdateClip,
+                            onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                             onDetectBeats = onDetectBeats,
                             onClearBeats = onClearBeats,
                             onToggleKeyframe = onToggleKeyframe,
@@ -881,9 +911,9 @@ fun EditorScreen(
                             .weight(0.46f)
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                     }
-                    val manipClip = uiState.selectedClip?.takeIf {
-                        it.id == activeOverlayClip?.id || it.id == activeBaseClip?.id
-                    } ?: activeOverlayClip ?: activeBaseClip
+                    val manipClip = uiState.selectedClip?.takeIf { sel ->
+                        activeTextClips.any { it.id == sel.id } || sel.id == activeOverlayClip?.id || sel.id == activeBaseClip?.id
+                    } ?: activeTextClips.lastOrNull() ?: activeOverlayClip ?: activeBaseClip
                     PreviewStage(
                         exoPlayer = if (playerAttached) exoPlayer else null,
                         overlayPlayer = if (playerAttached) overlayPlayer else null,
@@ -891,6 +921,7 @@ fun EditorScreen(
                         playheadMsProvider = playheadProvider,
                         baseClip = activeBaseClip,
                         overlayClip = activeOverlayClip,
+                        textClips = activeTextClips,
                         manipulatedClip = manipClip,
                         showSafeGuides = prefs.showSafeGuides,
                         showTransformHandles = (uiState.inspectorTab == InspectorTab.TRANSFORM || uiState.inspectorTab == InspectorTab.KEYFRAMES) && manipClip != null,
@@ -898,6 +929,9 @@ fun EditorScreen(
                         isPortraitWideAdaptive = isWideProject,
                         onTapClipToAdjust = { clipId ->
                             onSelectAndOpenTransform(clipId)
+                        },
+                        onDoubleTapTextToEdit = { clipId ->
+                            onSelectAndOpenTextEdit(clipId)
                         },
                         onTransformChange = { clipId, commit, updater ->
                             if (uiState.selectedClipId != clipId) {
@@ -1027,6 +1061,7 @@ fun EditorScreen(
                                 tab = uiState.inspectorTab,
                                 playheadMs = playheadState.longValue,
                                 onUpdateClip = onUpdateClip,
+                                onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                                 onDetectBeats = onDetectBeats,
                                 onClearBeats = onClearBeats,
                                 onToggleKeyframe = onToggleKeyframe,
@@ -1051,6 +1086,7 @@ fun EditorScreen(
                             ) {
                                 val toolbarModeKey = when (uiState.selectedClip?.kind) {
                                     MediaKind.AUDIO -> "AUDIO"
+                                    MediaKind.TEXT -> "TEXT"
                                     MediaKind.VIDEO, MediaKind.IMAGE -> "VISUAL"
                                     null -> "PROJECT"
                                 }
@@ -1118,6 +1154,70 @@ fun EditorScreen(
                                                     label = stringResource(R.string.editor_beats_tab),
                                                     active = uiState.inspectorTab == InspectorTab.BEATS,
                                                     onClick = { onSetInspectorTab(InspectorTab.BEATS) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.ContentCopy,
+                                                    label = stringResource(R.string.editor_duplicate),
+                                                    active = false,
+                                                    onClick = onDuplicate
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Delete,
+                                                    label = stringResource(R.string.editor_delete),
+                                                    active = false,
+                                                    destructive = true,
+                                                    onClick = onDelete
+                                                )
+                                            }
+                                            "TEXT" -> {
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Edit,
+                                                    label = "Editar",
+                                                    active = uiState.inspectorTab == InspectorTab.TEXT_EDIT,
+                                                    emphasized = true,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TEXT_EDIT) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.AutoAwesome,
+                                                    label = "Estilos",
+                                                    active = uiState.inspectorTab == InspectorTab.TEXT_PRESETS,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TEXT_PRESETS) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.FontDownload,
+                                                    label = "Fonte",
+                                                    active = uiState.inspectorTab == InspectorTab.TEXT_FONT,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TEXT_FONT) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.FormatColorText,
+                                                    label = "Visual",
+                                                    active = uiState.inspectorTab == InspectorTab.TEXT_STYLE,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TEXT_STYLE) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Animation,
+                                                    label = "Animação",
+                                                    active = uiState.inspectorTab == InspectorTab.TEXT_ANIMATION,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TEXT_ANIMATION) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Tune,
+                                                    label = stringResource(R.string.editor_transform),
+                                                    active = uiState.inspectorTab == InspectorTab.TRANSFORM,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TRANSFORM) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.AutoGraph,
+                                                    label = stringResource(R.string.editor_keyframes_tab),
+                                                    active = uiState.inspectorTab == InspectorTab.KEYFRAMES,
+                                                    onClick = { onSetInspectorTab(InspectorTab.KEYFRAMES) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.ContentCut,
+                                                    label = stringResource(R.string.editor_split),
+                                                    active = false,
+                                                    onClick = onSplit
                                                 )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.ContentCopy,
@@ -1206,6 +1306,12 @@ fun EditorScreen(
                                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                                         )
                                                     }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Title,
+                                                    label = "Texto",
+                                                    active = false,
+                                                    onClick = onAddText
                                                 )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.GraphicEq,
@@ -1328,6 +1434,7 @@ fun EditorScreen(
                         listOf(
                             TrackType.VIDEO to "+ Vídeo",
                             TrackType.OVERLAY to "+ Overlay",
+                            TrackType.TEXT to "+ Texto",
                             TrackType.AUDIO to "+ Áudio"
                         ).forEach { (type, label) ->
                             Surface(
@@ -1507,12 +1614,14 @@ private fun PreviewStage(
     playheadMsProvider: () -> Long,
     baseClip: Clip?,
     overlayClip: Clip?,
+    textClips: List<Clip>,
     manipulatedClip: Clip?,
     showSafeGuides: Boolean,
     showTransformHandles: Boolean,
     snapEnabled: Boolean,
     isPortraitWideAdaptive: Boolean,
     onTapClipToAdjust: (String) -> Unit,
+    onDoubleTapTextToEdit: (String) -> Unit,
     onTransformChange: (clipId: String, commit: Boolean, (Clip) -> Clip) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1542,11 +1651,13 @@ private fun PreviewStage(
                 playheadMsProvider = playheadMsProvider,
                 baseClip = baseClip,
                 overlayClip = overlayClip,
+                textClips = textClips,
                 manipulatedClip = manipulatedClip,
                 showSafeGuides = showSafeGuides,
                 showTransformHandles = showTransformHandles,
                 snapEnabled = snapEnabled,
                 onTapClipToAdjust = onTapClipToAdjust,
+                onDoubleTapTextToEdit = onDoubleTapTextToEdit,
                 onTransformChange = onTransformChange
             )
         }
@@ -1579,11 +1690,13 @@ private fun PreviewStage(
                     playheadMsProvider = playheadMsProvider,
                     baseClip = baseClip,
                     overlayClip = overlayClip,
+                    textClips = textClips,
                     manipulatedClip = manipulatedClip,
                     showSafeGuides = showSafeGuides,
                     showTransformHandles = showTransformHandles,
                     snapEnabled = snapEnabled,
                     onTapClipToAdjust = onTapClipToAdjust,
+                    onDoubleTapTextToEdit = onDoubleTapTextToEdit,
                     onTransformChange = onTransformChange
                 )
             }
@@ -1637,6 +1750,33 @@ private fun isPointInsideFittedClip(
     return abs(localX) <= halfW && abs(localY) <= halfH
 }
 
+private fun isPointInsideTextClip(
+    point: Offset,
+    clip: Clip,
+    playheadMs: Long,
+    canvasSize: IntSize,
+    marginPx: Float
+): Boolean {
+    val cfg = clip.textConfig ?: return false
+    val localMs = (playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val t = clip.evaluateTransformAt(localMs)
+    val cw = canvasSize.width.coerceAtLeast(1).toFloat()
+    val ch = canvasSize.height.coerceAtLeast(1).toFloat()
+    val metrics = CalyTextRenderer.measureTextBounds(cfg, cw, ch)
+    val cx = cw * (0.5f + t.translationX)
+    val cy = ch * (0.5f + t.translationY)
+    val dx = point.x - cx
+    val dy = point.y - cy
+    val rad = Math.toRadians(-t.rotationDegrees.toDouble())
+    val cosA = cos(rad).toFloat()
+    val sinA = sin(rad).toFloat()
+    val localX = dx * cosA - dy * sinA
+    val localY = dx * sinA + dy * cosA
+    val halfW = metrics.boxWidthPx * 0.5f * t.scale + marginPx
+    val halfH = metrics.boxHeightPx * 0.5f * t.scale + marginPx
+    return abs(localX) <= halfW && abs(localY) <= halfH
+}
+
 @UnstableApi
 @Composable
 private fun PreviewCanvasContent(
@@ -1645,11 +1785,13 @@ private fun PreviewCanvasContent(
     playheadMsProvider: () -> Long,
     baseClip: Clip?,
     overlayClip: Clip?,
+    textClips: List<Clip>,
     manipulatedClip: Clip?,
     showSafeGuides: Boolean,
     showTransformHandles: Boolean,
     snapEnabled: Boolean,
     onTapClipToAdjust: (String) -> Unit,
+    onDoubleTapTextToEdit: (String) -> Unit,
     onTransformChange: (clipId: String, commit: Boolean, (Clip) -> Clip) -> Unit
 ) {
     val prefs = LocalStudioPreferences.current
@@ -1672,25 +1814,35 @@ private fun PreviewCanvasContent(
     val hitMarginPx = with(density) { 14.dp.toPx() }
     val latestBaseClip by rememberUpdatedState(baseClip)
     val latestOverlayClip by rememberUpdatedState(overlayClip)
+    val latestTextClips by rememberUpdatedState(textClips)
     val latestManipClip by rememberUpdatedState(manipulatedClip)
     val latestSnapEnabled by rememberUpdatedState(snapEnabled)
     val latestOnTapAdjust by rememberUpdatedState(onTapClipToAdjust)
+    val latestOnDoubleTapText by rememberUpdatedState(onDoubleTapTextToEdit)
     val latestOnTransform by rememberUpdatedState(onTransformChange)
 
     fun resolveHitClip(position: Offset): Clip? {
+        val posMs = playheadMsProvider()
+        for (txt in latestTextClips.asReversed()) {
+            if (isPointInsideTextClip(position, txt, posMs, canvasSize, hitMarginPx)) {
+                return txt
+            }
+        }
         val ov = latestOverlayClip
-        if (ov != null && isPointInsideFittedClip(position, ov, playheadMsProvider(), ratioForClip(ov), canvasSize, isOverlay = true, marginPx = hitMarginPx)) {
+        if (ov != null && isPointInsideFittedClip(position, ov, posMs, ratioForClip(ov), canvasSize, isOverlay = true, marginPx = hitMarginPx)) {
             return ov
         }
-        return latestBaseClip ?: ov
+        return latestBaseClip ?: ov ?: latestTextClips.lastOrNull()
     }
+
+    val textIdsKey = textClips.map { it.id }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { canvasSize = it }
-            .pointerInput(baseClip?.id, overlayClip?.id) {
-                if (baseClip == null && overlayClip == null) return@pointerInput
+            .pointerInput(baseClip?.id, overlayClip?.id, textIdsKey) {
+                if (baseClip == null && overlayClip == null && textClips.isEmpty()) return@pointerInput
                 detectTapGestures(
                     onTap = { tapPos ->
                         val hit = resolveHitClip(tapPos) ?: return@detectTapGestures
@@ -1703,6 +1855,10 @@ private fun PreviewCanvasContent(
                         val hit = resolveHitClip(tapPos) ?: return@detectTapGestures
                         if (prefs.hapticFeedbackEnabled) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        if (hit.kind == MediaKind.TEXT) {
+                            latestOnDoubleTapText(hit.id)
+                            return@detectTapGestures
                         }
                         val resetScale = if (hit.id == latestOverlayClip?.id) 0.58f else 1f
                         latestOnTransform(hit.id, true) {
@@ -1719,8 +1875,8 @@ private fun PreviewCanvasContent(
                     }
                 )
             }
-            .pointerInput(baseClip?.id, overlayClip?.id) {
-                if (baseClip == null && overlayClip == null) return@pointerInput
+            .pointerInput(baseClip?.id, overlayClip?.id, textIdsKey) {
+                if (baseClip == null && overlayClip == null && textClips.isEmpty()) return@pointerInput
                 awaitEachGesture {
                     val touchSlop = viewConfiguration.touchSlop
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -1824,7 +1980,7 @@ private fun PreviewCanvasContent(
                 }
             }
     ) {
-        val hasVisual = baseClip != null || overlayClip != null
+        val hasVisual = baseClip != null || overlayClip != null || textClips.isNotEmpty()
 
         if (baseClip != null) {
             ClipPreviewLayer(
@@ -1850,6 +2006,25 @@ private fun PreviewCanvasContent(
                 onMeasuredRatio = { measuredRatios[overlayClip.mediaUri] = it },
                 modifier = Modifier.align(Alignment.Center)
             )
+        }
+
+        if (textClips.isNotEmpty()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val posMs = playheadMsProvider()
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    for (txt in textClips) {
+                        val localMs = (posMs - txt.startPositionMs).coerceIn(0L, txt.timelineDurationMs)
+                        CalyTextRenderer.drawTextClip(
+                            canvas = native,
+                            clip = txt,
+                            localMs = localMs,
+                            canvasWidth = size.width,
+                            canvasHeight = size.height
+                        )
+                    }
+                }
+            }
         }
 
         if (manipulatedClip != null && (showTransformHandles || isGesturing)) {
@@ -2090,11 +2265,16 @@ private fun InteractiveTransformHandlesOverlay(
     val t = clip.evaluateTransformAt(localMs)
     val cw = canvasSize.width.coerceAtLeast(1).toFloat()
     val ch = canvasSize.height.coerceAtLeast(1).toFloat()
-    val (fitW, fitH) = computeFittedMediaSize(
-        canvasSize = canvasSize,
-        mediaRatio = mediaRatio,
-        fillCanvas = !isOverlay && t.scaleMode == VideoScaleMode.FILL
-    )
+    val (fitW, fitH) = if (clip.kind == MediaKind.TEXT && clip.textConfig != null) {
+        val m = CalyTextRenderer.measureTextBounds(clip.textConfig!!, cw, ch)
+        m.boxWidthPx to m.boxHeightPx
+    } else {
+        computeFittedMediaSize(
+            canvasSize = canvasSize,
+            mediaRatio = mediaRatio,
+            fillCanvas = !isOverlay && t.scaleMode == VideoScaleMode.FILL
+        )
+    }
     val cx = cw * (0.5f + t.translationX)
     val cy = ch * (0.5f + t.translationY)
     val halfW = (fitW * 0.50f * t.scale).coerceIn(24f, cw * 0.485f)
@@ -2708,4 +2888,22 @@ private fun findActiveAudioClip(project: CalyProject, playheadMs: Long, isPlayin
         }
     }
     return null
+}
+
+private fun findActiveTextClips(project: CalyProject, playheadMs: Long, isPlaying: Boolean): List<Clip> {
+    val textTracks = project.tracks.filter { it.type == TrackType.TEXT && it.isVisible }
+    if (textTracks.isEmpty()) return emptyList()
+    val active = mutableListOf<Clip>()
+    for (track in textTracks) {
+        for (clip in track.clips) {
+            if (clip.kind != MediaKind.TEXT || clip.textConfig == null) continue
+            val inRange = if (isPlaying) {
+                playheadMs >= clip.startPositionMs && playheadMs < clip.endPositionMs
+            } else {
+                playheadMs in clip.startPositionMs..clip.endPositionMs
+            }
+            if (inRange) active += clip
+        }
+    }
+    return active
 }

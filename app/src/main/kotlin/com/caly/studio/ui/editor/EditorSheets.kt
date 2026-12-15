@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoGraph
@@ -43,8 +44,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MovieFilter
@@ -111,6 +115,7 @@ import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ClipColorGrade
+import com.caly.studio.core.model.ClipTextConfig
 import com.caly.studio.core.model.ClipTransform
 import com.caly.studio.core.model.ExportCodec
 import com.caly.studio.core.model.ExportResolution
@@ -162,6 +167,7 @@ fun ClipInspectorPanel(
     tab: InspectorTab,
     playheadMs: Long = 0L,
     onUpdateClip: (commit: Boolean, (Clip) -> Clip) -> Unit,
+    onPickCustomFont: () -> Unit = {},
     onDetectBeats: (Float) -> Unit = {},
     onClearBeats: () -> Unit = {},
     onToggleKeyframe: (Set<AnimatableProperty>?) -> Unit = {},
@@ -212,6 +218,11 @@ fun ClipInspectorPanel(
                 InspectorTab.PITCH_SPEED -> Icons.Rounded.MusicNote to stringResource(R.string.editor_pitch_tab)
                 InspectorTab.AUDIO_EQ -> Icons.Rounded.Equalizer to stringResource(R.string.editor_eq_tab)
                 InspectorTab.BEATS -> Icons.Rounded.AutoAwesome to stringResource(R.string.editor_beats_tab)
+                InspectorTab.TEXT_EDIT -> Icons.Rounded.Edit to "Editar Texto"
+                InspectorTab.TEXT_PRESETS -> Icons.Rounded.AutoAwesome to "Estilos Pro"
+                InspectorTab.TEXT_FONT -> Icons.Rounded.FontDownload to "Tipografia"
+                InspectorTab.TEXT_STYLE -> Icons.Rounded.FormatColorText to "Visual & Efeitos"
+                InspectorTab.TEXT_ANIMATION -> Icons.Rounded.Animation to "Animação de Texto"
                 InspectorTab.NONE -> Icons.Rounded.Tune to clip.displayName
             }
 
@@ -273,6 +284,26 @@ fun ClipInspectorPanel(
                                         it.copy(audioConfig = it.audioConfig.copy(bassDb = 0f, midDb = 0f, trebleDb = 0f, pan = 0f, eqPreset = AudioEqPreset.FLAT))
                                     }
                                     InspectorTab.BEATS -> onClearBeats()
+                                    InspectorTab.TEXT_EDIT -> onUpdateClip(true) { c ->
+                                        val cur = c.textConfig ?: ClipTextConfig()
+                                        c.copy(textConfig = cur.copy(alignment = com.caly.studio.core.model.TextAlignment.CENTER, allCaps = false, italic = false))
+                                    }
+                                    InspectorTab.TEXT_PRESETS,
+                                    InspectorTab.TEXT_FONT,
+                                    InspectorTab.TEXT_STYLE -> onUpdateClip(true) { c ->
+                                        val keptText = c.textConfig?.text ?: "Seu texto"
+                                        c.copy(textConfig = ClipTextConfig(text = keptText))
+                                    }
+                                    InspectorTab.TEXT_ANIMATION -> onUpdateClip(true) { c ->
+                                        val cur = c.textConfig ?: ClipTextConfig()
+                                        c.copy(
+                                            textConfig = cur.copy(
+                                                inAnimation = com.caly.studio.core.model.TextAnimationType.NONE,
+                                                outAnimation = com.caly.studio.core.model.TextAnimationType.NONE,
+                                                loopAnimation = com.caly.studio.core.model.TextLoopAnimation.NONE
+                                            )
+                                        )
+                                    }
                                     InspectorTab.NONE -> {}
                                 }
                             }
@@ -344,6 +375,27 @@ fun ClipInspectorPanel(
                         clip = clip,
                         onDetectBeats = onDetectBeats,
                         onClearBeats = onClearBeats
+                    )
+                    InspectorTab.TEXT_EDIT -> TextEditInspectorBody(
+                        clip = clip,
+                        onUpdateClip = onUpdateClip
+                    )
+                    InspectorTab.TEXT_PRESETS -> TextPresetsInspectorBody(
+                        clip = clip,
+                        onUpdateClip = onUpdateClip
+                    )
+                    InspectorTab.TEXT_FONT -> TextFontInspectorBody(
+                        clip = clip,
+                        onUpdateClip = onUpdateClip,
+                        onPickCustomFont = onPickCustomFont
+                    )
+                    InspectorTab.TEXT_STYLE -> TextStyleInspectorBody(
+                        clip = clip,
+                        onUpdateClip = onUpdateClip
+                    )
+                    InspectorTab.TEXT_ANIMATION -> TextAnimationInspectorBody(
+                        clip = clip,
+                        onUpdateClip = onUpdateClip
                     )
                     InspectorTab.NONE -> Spacer(Modifier.height(1.dp))
                 }
