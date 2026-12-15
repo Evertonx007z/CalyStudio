@@ -6,6 +6,7 @@ import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.CalyProjectSerializer
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.MediaKind
+import com.caly.studio.core.model.TrackType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -255,5 +256,40 @@ class TimelineEngineTest {
         assertTrue(size720 < size1080)
         assertTrue(size1080 < size4k)
         assertTrue(size4kHevc < size4k)
+    }
+
+    @Test
+    fun textClipCreatesTrackStretchesSplitsAndAppliesPresets() {
+        var project = sampleProject()
+        val textCfg = com.caly.studio.core.model.ClipTextConfig(text = "CalyStudio Pro")
+            .withPreset(com.caly.studio.core.model.TextStylePreset.NEON_CYBER)
+        assertEquals("CalyStudio Pro", textCfg.text)
+        assertEquals("CALYSTUDIO PRO", textCfg.resolvedDisplayText)
+        assertTrue(textCfg.glowEnabled)
+        assertTrue(textCfg.useGradient)
+
+        val clip = Clip(
+            id = "txt1",
+            mediaUri = "caly://text/txt1",
+            displayName = textCfg.text,
+            kind = MediaKind.TEXT,
+            startPositionMs = 1_000L,
+            trimStartMs = 0L,
+            trimEndMs = 3_000L,
+            sourceDurationMs = 3_000L,
+            textConfig = textCfg
+        )
+        project = TimelineEngine.addClip(project, clip)
+        assertTrue(project.tracks.any { it.type == TrackType.TEXT })
+
+        project = TimelineEngine.trimClipEnd(project, "txt1", 12_000L)
+        val stretched = TimelineEngine.findClip(project, "txt1")!!
+        assertEquals(15_000L, stretched.timelineDurationMs)
+
+        project = TimelineEngine.splitClip(project, "txt1", 6_000L)
+        val textClips = project.tracks.first { it.type == TrackType.TEXT }.clips
+        assertEquals(2, textClips.size)
+        assertEquals("CalyStudio Pro", textClips[0].textConfig?.text)
+        assertEquals("CalyStudio Pro", textClips[1].textConfig?.text)
     }
 }

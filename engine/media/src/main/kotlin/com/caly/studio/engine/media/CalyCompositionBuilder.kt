@@ -7,6 +7,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -78,8 +79,14 @@ object CalyCompositionBuilder {
                 }
             }
 
-        val hasAnyGlEffects = sortedVideoClips.any { clip ->
-            val (outW, outH) = project.aspectRatio.resolveDimensions(targetShortEdge)
+        val activeTextClips = project.tracks
+            .filter { it.type == TrackType.TEXT && it.isVisible && it.clips.isNotEmpty() }
+            .flatMap { it.clips }
+            .filter { it.kind == MediaKind.TEXT && it.textConfig != null }
+            .sortedBy { it.startPositionMs }
+
+        val (outW, outH) = project.aspectRatio.resolveDimensions(targetShortEdge)
+        val hasAnyGlEffects = activeTextClips.isNotEmpty() || sortedVideoClips.any { clip ->
             clip.kind == MediaKind.IMAGE ||
                 clip.width != outW ||
                 clip.height != outH ||
@@ -90,6 +97,14 @@ object CalyCompositionBuilder {
         }
 
         val compositionBuilder = Composition.Builder(sequences)
+        if (activeTextClips.isNotEmpty()) {
+            val textOverlay = CalyTextOverlay(
+                textClips = activeTextClips,
+                outWidth = outW,
+                outHeight = outH
+            )
+            compositionBuilder.setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(textOverlay)))))
+        }
         if (hasAnyGlEffects) {
             compositionBuilder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
         }

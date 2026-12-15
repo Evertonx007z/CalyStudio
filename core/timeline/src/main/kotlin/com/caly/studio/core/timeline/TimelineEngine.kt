@@ -42,10 +42,14 @@ object TimelineEngine {
         val label = when (type) {
             TrackType.VIDEO -> "Video $sameTypeCount"
             TrackType.OVERLAY -> "Overlay $sameTypeCount"
+            TrackType.TEXT -> "Texto $sameTypeCount"
             TrackType.AUDIO -> "Audio $sameTypeCount"
             TrackType.ADJUSTMENT -> "FX $sameTypeCount"
         }
-        val accent = trackAccents[project.tracks.size % trackAccents.size]
+        val accent = when (type) {
+            TrackType.TEXT -> 0xFFFF4081L
+            else -> trackAccents[project.tracks.size % trackAccents.size]
+        }
         val newTrack = Track(
             id = "track_${UUID.randomUUID().toString().take(8)}",
             name = label,
@@ -165,8 +169,9 @@ object TimelineEngine {
         if (track.isLocked) return project
         val clip = track.clips.first { it.id == clipId }
 
+        val isStretchable = clip.kind == MediaKind.IMAGE || clip.kind == MediaKind.TEXT
         val maxAdvanceTimeline = clip.timelineDurationMs - MIN_CLIP_TIMELINE_MS
-        val maxRetreatBySource = if (clip.kind == MediaKind.IMAGE) {
+        val maxRetreatBySource = if (isStretchable) {
             (MAX_IMAGE_DURATION_MS - clip.timelineDurationMs).coerceAtLeast(0L)
         } else {
             (clip.trimStartMs / clip.speed).toLong()
@@ -183,7 +188,7 @@ object TimelineEngine {
 
         val sourceDelta = (clampedDelta * clip.speed).toLong()
         val newStart = (clip.startPositionMs + clampedDelta).coerceAtLeast(0L)
-        val updatedClip = if (clip.kind == MediaKind.IMAGE) {
+        val updatedClip = if (isStretchable) {
             val newDur = (clip.timelineDurationMs - clampedDelta).coerceIn(MIN_CLIP_TIMELINE_MS, MAX_IMAGE_DURATION_MS)
             val newTrimEnd = (clip.trimStartMs + (newDur * clip.speed).toLong()).coerceAtLeast(clip.trimStartMs + 50L)
             val shiftedKfs = shiftKeyframesForStartTrim(clip.keyframes, clampedDelta, newDur)
@@ -226,8 +231,9 @@ object TimelineEngine {
         if (track.isLocked) return project
         val clip = track.clips.first { it.id == clipId }
 
+        val isStretchable = clip.kind == MediaKind.IMAGE || clip.kind == MediaKind.TEXT
         val maxShrink = -(clip.timelineDurationMs - MIN_CLIP_TIMELINE_MS)
-        val remainingSourceTimeline = if (clip.kind == MediaKind.IMAGE) {
+        val remainingSourceTimeline = if (isStretchable) {
             (MAX_IMAGE_DURATION_MS - clip.timelineDurationMs).coerceAtLeast(0L)
         } else {
             ((clip.sourceDurationMs - clip.trimEndMs) / clip.speed).toLong()
@@ -246,14 +252,14 @@ object TimelineEngine {
         if (clampedDelta == 0L) return project
 
         val sourceDelta = (clampedDelta * clip.speed).toLong()
-        val maxSourceEnd = if (clip.kind == MediaKind.IMAGE) {
+        val maxSourceEnd = if (isStretchable) {
             maxOf(clip.sourceDurationMs, clip.trimStartMs + (MAX_IMAGE_DURATION_MS * clip.speed).toLong())
         } else {
             clip.sourceDurationMs
         }
         val newTrimEnd = (clip.trimEndMs + sourceDelta)
             .coerceIn(clip.trimStartMs + 50L, maxSourceEnd)
-        val newSourceDur = if (clip.kind == MediaKind.IMAGE) {
+        val newSourceDur = if (isStretchable) {
             maxOf(clip.sourceDurationMs, newTrimEnd)
         } else {
             clip.sourceDurationMs
@@ -740,6 +746,7 @@ object TimelineEngine {
         MediaKind.VIDEO -> listOf(TrackType.VIDEO, TrackType.OVERLAY)
         MediaKind.IMAGE -> listOf(TrackType.OVERLAY, TrackType.VIDEO)
         MediaKind.AUDIO -> listOf(TrackType.AUDIO)
+        MediaKind.TEXT -> listOf(TrackType.TEXT)
     }
 
     private fun compactTrack(clips: List<Clip>): List<Clip> {

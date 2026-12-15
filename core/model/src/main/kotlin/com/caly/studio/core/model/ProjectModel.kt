@@ -46,6 +46,7 @@ enum class AspectRatio(
 enum class TrackType {
     VIDEO,
     OVERLAY,
+    TEXT,
     AUDIO,
     ADJUSTMENT
 }
@@ -54,7 +55,8 @@ enum class TrackType {
 enum class MediaKind {
     VIDEO,
     IMAGE,
-    AUDIO
+    AUDIO,
+    TEXT
 }
 
 @Serializable
@@ -271,6 +273,7 @@ data class Clip(
     val transform: ClipTransform = ClipTransform(),
     val colorGrade: ClipColorGrade = ClipColorGrade(),
     val audioConfig: ClipAudioConfig = ClipAudioConfig(),
+    val textConfig: ClipTextConfig? = null,
     val keyframes: List<KeyframeTrack> = emptyList(),
     val width: Int = 1920,
     val height: Int = 1080
