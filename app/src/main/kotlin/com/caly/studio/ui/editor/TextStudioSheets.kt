@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,12 +56,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -88,6 +92,8 @@ import com.caly.studio.core.model.TextFontStyle
 import com.caly.studio.core.model.TextLoopAnimation
 import com.caly.studio.core.model.TextStylePreset
 import com.caly.studio.engine.shaders.CalyTextRenderer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -509,6 +515,137 @@ internal fun TextEditInspectorBody(
     }
 }
 
+private data class VisualEffectPreset(
+    val id: String,
+    val label: String,
+    val apply: (ClipTextConfig) -> ClipTextConfig
+)
+
+private val visualEffectPresets = listOf(
+    VisualEffectPreset("clean", "Limpo") { c ->
+        c.copy(
+            useGradient = false,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeWidthDp = 0f,
+            shadowEnabled = true,
+            shadowColorArgb = 0xAA000000L,
+            shadowBlurDp = 8f,
+            shadowOffsetX = 0f,
+            shadowOffsetY = 3f,
+            glowEnabled = false,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("neon_cyan", "Neon Ciano") { c ->
+        c.copy(
+            useGradient = false,
+            textColorArgb = 0xFFE0FCFFL,
+            strokeWidthDp = 1.5f,
+            strokeColorArgb = 0xFF00E5FFL,
+            shadowEnabled = false,
+            glowEnabled = true,
+            glowColorArgb = 0xFF00E5FFL,
+            glowRadiusDp = 24f,
+            glowIntensity = 1.45f,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("neon_pink", "Neon Pink") { c ->
+        c.copy(
+            useGradient = true,
+            textColorArgb = 0xFFFFB3F6L,
+            gradientEndColorArgb = 0xFFFF2EE6L,
+            gradientAngleDeg = 90f,
+            strokeWidthDp = 1.2f,
+            strokeColorArgb = 0xFFFFFFFFL,
+            shadowEnabled = false,
+            glowEnabled = true,
+            glowColorArgb = 0xFFFF2EE6L,
+            glowRadiusDp = 26f,
+            glowIntensity = 1.45f,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("fire", "Fogo") { c ->
+        c.copy(
+            useGradient = true,
+            textColorArgb = 0xFFFFEA00L,
+            gradientEndColorArgb = 0xFFFF3D5AL,
+            gradientAngleDeg = 90f,
+            strokeWidthDp = 2.0f,
+            strokeColorArgb = 0xFF2B070BL,
+            shadowEnabled = false,
+            glowEnabled = true,
+            glowColorArgb = 0xFFFF6D00L,
+            glowRadiusDp = 20f,
+            glowIntensity = 1.2f,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("chrome", "Cromo") { c ->
+        c.copy(
+            useGradient = true,
+            textColorArgb = 0xFFFFFFFFL,
+            gradientEndColorArgb = 0xFF78909CL,
+            gradientAngleDeg = 90f,
+            strokeWidthDp = 1.8f,
+            strokeColorArgb = 0xFF101820L,
+            shadowEnabled = true,
+            shadowColorArgb = 0xCC000000L,
+            shadowBlurDp = 10f,
+            shadowOffsetX = 0f,
+            shadowOffsetY = 5f,
+            glowEnabled = false,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("hq_bold", "HQ Bold") { c ->
+        c.copy(
+            useGradient = false,
+            textColorArgb = 0xFFFFEA00L,
+            strokeWidthDp = 4.5f,
+            strokeColorArgb = 0xFF080A0FL,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowBlurDp = 1f,
+            shadowOffsetX = 4f,
+            shadowOffsetY = 6f,
+            glowEnabled = false,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("shadow_3d", "Sombra 3D") { c ->
+        c.copy(
+            useGradient = false,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeWidthDp = 2.0f,
+            strokeColorArgb = 0xFF1A1E28L,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF00E5FFL,
+            shadowBlurDp = 2f,
+            shadowOffsetX = 6f,
+            shadowOffsetY = 8f,
+            glowEnabled = false,
+            bgEnabled = false
+        )
+    },
+    VisualEffectPreset("glass_box", "Caixa Vidro") { c ->
+        c.copy(
+            useGradient = false,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeWidthDp = 0f,
+            shadowEnabled = false,
+            glowEnabled = false,
+            bgEnabled = true,
+            bgColorArgb = 0xFF0E121AL,
+            bgAlpha = 0.80f,
+            bgCornerRadiusDp = 14f,
+            bgPaddingH = 20f,
+            bgPaddingV = 10f
+        )
+    }
+)
+
 @Composable
 internal fun TextPresetsInspectorBody(
     clip: Clip,
@@ -518,20 +655,29 @@ internal fun TextPresetsInspectorBody(
     val cfg = clip.textConfig ?: ClipTextConfig()
     val haptic = LocalHapticFeedback.current
     val prefs = LocalStudioPreferences.current
+    val sharedClockMs = remember { mutableLongStateOf(0L) }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+    LaunchedEffect(Unit) {
+        val startNs = System.nanoTime()
+        while (isActive) {
+            sharedClockMs.longValue = (System.nanoTime() - startNs) / 1_000_000L
+            delay(33L)
+        }
+    }
+
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        TextStylePreset.entries.forEach { preset ->
+        items(TextStylePreset.entries, key = { it.name }) { preset ->
+            val targetCfg = remember(preset) { ClipTextConfig(text = "Caly").withPreset(preset) }
             val previewClip = remember(preset) {
-                val presetCfg = ClipTextConfig(text = "Aa").withPreset(preset).copy(
-                    fontSizeSp = 128f,
-                    inAnimation = TextAnimationType.NONE,
-                    outAnimation = TextAnimationType.NONE,
-                    loopAnimation = TextLoopAnimation.NONE
+                val demoText = if (targetCfg.inAnimation == TextAnimationType.KINETIC_WORD_POP) "Caly Pro" else "Caly"
+                val presetCfg = targetCfg.copy(
+                    text = demoText,
+                    fontSizeSp = if (demoText.length > 5) 92f else 112f,
+                    inDurationMs = 760L,
+                    outAnimation = TextAnimationType.NONE
                 )
                 Clip(
                     id = "preset_${preset.name}",
@@ -539,16 +685,16 @@ internal fun TextPresetsInspectorBody(
                     displayName = preset.label,
                     kind = MediaKind.TEXT,
                     startPositionMs = 0L,
-                    trimEndMs = 3_000L,
-                    sourceDurationMs = 3_000L,
+                    trimEndMs = 2_200L,
+                    sourceDurationMs = 2_200L,
                     textConfig = presetCfg
                 )
             }
-            val isMatch = cfg.inAnimation == previewClip.textConfig?.inAnimation &&
-                cfg.fontStyle == previewClip.textConfig?.fontStyle &&
-                cfg.glowEnabled == previewClip.textConfig?.glowEnabled &&
-                cfg.useGradient == previewClip.textConfig?.useGradient &&
-                cfg.bgEnabled == previewClip.textConfig?.bgEnabled
+            val isMatch = cfg.inAnimation == targetCfg.inAnimation &&
+                cfg.fontStyle == targetCfg.fontStyle &&
+                cfg.glowEnabled == targetCfg.glowEnabled &&
+                cfg.useGradient == targetCfg.useGradient &&
+                cfg.bgEnabled == targetCfg.bgEnabled
 
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -558,7 +704,7 @@ internal fun TextPresetsInspectorBody(
                     color = if (isMatch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                 ),
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(98.dp)
                     .height(86.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .clickable {
@@ -581,12 +727,14 @@ internal fun TextPresetsInspectorBody(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
+                            .clipToBounds()
                     ) {
+                        val cycleMs = sharedClockMs.longValue % 2_200L
                         drawIntoCanvas { canvas ->
                             CalyTextRenderer.drawTextClip(
                                 canvas = canvas.nativeCanvas,
                                 clip = previewClip,
-                                localMs = 1_500L,
+                                localMs = cycleMs,
                                 canvasWidth = size.width,
                                 canvasHeight = size.height
                             )
@@ -595,14 +743,16 @@ internal fun TextPresetsInspectorBody(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+                            .background(
+                                if (isMatch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                            )
                             .padding(vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = preset.label,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isMatch) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -625,66 +775,176 @@ internal fun TextFontInspectorBody(
     var metricTab by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (!cfg.customFontPath.isNullOrBlank()) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onPickCustomFont)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            item(key = "import_custom_font") {
+                val hasCustom = !cfg.customFontPath.isNullOrBlank()
+                val customPreviewClip = remember(cfg.customFontPath) {
+                    if (!hasCustom) null else Clip(
+                        id = "font_custom",
+                        mediaUri = "caly://text/font",
+                        displayName = cfg.customFontName ?: "Custom",
+                        kind = MediaKind.TEXT,
+                        startPositionMs = 0L,
+                        trimEndMs = 2_000L,
+                        sourceDurationMs = 2_000L,
+                        textConfig = ClipTextConfig(
+                            text = "Aa",
+                            customFontPath = cfg.customFontPath,
+                            customFontName = cfg.customFontName,
+                            fontSizeSp = 155f,
+                            shadowEnabled = false,
+                            inAnimation = TextAnimationType.NONE,
+                            outAnimation = TextAnimationType.NONE
+                        )
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (hasCustom) Color(0xFF0E1117) else MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(
+                        width = if (hasCustom) 2.dp else 1.dp,
+                        color = if (hasCustom) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .width(92.dp)
+                        .height(70.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onPickCustomFont)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FileUpload,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = cfg.customFontName?.take(14) ?: "Importar .ttf",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1
-                    )
-                    if (!cfg.customFontPath.isNullOrBlank()) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier
-                                .size(15.dp)
-                                .clickable {
-                                    onUpdateClip(true) { c ->
-                                        val cur = c.textConfig ?: ClipTextConfig()
-                                        c.copy(textConfig = cur.copy(customFontPath = null, customFontName = null))
+                    if (hasCustom && customPreviewClip != null) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clipToBounds()
+                                ) {
+                                    drawIntoCanvas { canvas ->
+                                        CalyTextRenderer.drawTextClip(
+                                            canvas = canvas.nativeCanvas,
+                                            clip = customPreviewClip,
+                                            localMs = 500L,
+                                            canvasWidth = size.width,
+                                            canvasHeight = size.height,
+                                            bypassInOutAnimation = true
+                                        )
                                     }
                                 }
-                        )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = cfg.customFontName?.take(12) ?: "Fonte",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onUpdateClip(true) { c ->
+                                            val cur = c.textConfig ?: ClipTextConfig()
+                                            c.copy(textConfig = cur.copy(customFontPath = null, customFontName = null))
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileUpload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "Importar .ttf",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
 
-            TextFontStyle.entries.forEach { style ->
+            items(TextFontStyle.entries, key = { it.name }) { style ->
                 val selected = cfg.customFontPath.isNullOrBlank() && cfg.fontStyle == style
+                val fontPreviewClip = remember(style) {
+                    Clip(
+                        id = "font_${style.name}",
+                        mediaUri = "caly://text/font",
+                        displayName = style.label,
+                        kind = MediaKind.TEXT,
+                        startPositionMs = 0L,
+                        trimEndMs = 2_000L,
+                        sourceDurationMs = 2_000L,
+                        textConfig = ClipTextConfig(
+                            text = "Aa",
+                            fontStyle = style,
+                            fontWeight = when (style) {
+                                TextFontStyle.BOLD_DISPLAY, TextFontStyle.CONDENSED_IMPACT -> 900
+                                TextFontStyle.CINEMA_SERIF -> 400
+                                else -> 700
+                            },
+                            italic = style == TextFontStyle.EDITORIAL_ITALIC,
+                            fontSizeSp = 155f,
+                            textColorArgb = 0xFFFFFFFFL,
+                            shadowEnabled = false,
+                            inAnimation = TextAnimationType.NONE,
+                            outAnimation = TextAnimationType.NONE
+                        )
+                    )
+                }
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF0E1117),
+                    border = BorderStroke(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .width(84.dp)
+                        .height(70.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable {
                             if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onUpdateClip(true) { c ->
@@ -693,13 +953,46 @@ internal fun TextFontInspectorBody(
                             }
                         }
                 ) {
-                    Text(
-                        text = style.label,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .clipToBounds()
+                        ) {
+                            drawIntoCanvas { canvas ->
+                                CalyTextRenderer.drawTextClip(
+                                    canvas = canvas.nativeCanvas,
+                                    clip = fontPreviewClip,
+                                    localMs = 500L,
+                                    canvasWidth = size.width,
+                                    canvasHeight = size.height,
+                                    bypassInOutAnimation = true
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                                )
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -770,10 +1063,12 @@ internal fun TextStyleInspectorBody(
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit
 ) {
     val cfg = clip.textConfig ?: ClipTextConfig()
+    val haptic = LocalHapticFeedback.current
+    val prefs = LocalStudioPreferences.current
     var styleTab by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val styleOptions = listOf("Cor", "Borda", "Sombra", "Glow", "Fundo")
+        val styleOptions = listOf("Efeitos", "Cor", "Borda", "Sombra", "Glow", "Fundo")
         ExpressiveSegmentedSelector(
             options = styleOptions.indices.toList(),
             selected = styleTab,
@@ -787,7 +1082,93 @@ internal fun TextStyleInspectorBody(
             label = "textStyleSub"
         ) { tab ->
             when (tab) {
-                0 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                0 -> LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    items(visualEffectPresets, key = { it.id }) { fx ->
+                        val previewClip = remember(fx.id) {
+                            val base = fx.apply(
+                                ClipTextConfig(
+                                    text = "Aa",
+                                    fontStyle = TextFontStyle.BOLD_DISPLAY,
+                                    fontWeight = 900,
+                                    fontSizeSp = 136f,
+                                    inAnimation = TextAnimationType.NONE,
+                                    outAnimation = TextAnimationType.NONE
+                                )
+                            )
+                            Clip(
+                                id = "fx_${fx.id}",
+                                mediaUri = "caly://text/fx",
+                                displayName = fx.label,
+                                kind = MediaKind.TEXT,
+                                startPositionMs = 0L,
+                                trimEndMs = 2_000L,
+                                sourceDurationMs = 2_000L,
+                                textConfig = base
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF0E1117),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .width(88.dp)
+                                .height(78.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (prefs.hapticFeedbackEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    onUpdateClip(true) { c ->
+                                        val cur = c.textConfig ?: ClipTextConfig()
+                                        c.copy(textConfig = fx.apply(cur))
+                                    }
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .clipToBounds()
+                                ) {
+                                    drawIntoCanvas { canvas ->
+                                        CalyTextRenderer.drawTextClip(
+                                            canvas = canvas.nativeCanvas,
+                                            clip = previewClip,
+                                            localMs = 500L,
+                                            canvasWidth = size.width,
+                                            canvasHeight = size.height,
+                                            bypassInOutAnimation = true
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+                                        .padding(vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = fx.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ColorSwatchStrip(
                         selectedArgb = cfg.textColorArgb,
                         onPick = { col ->
@@ -829,7 +1210,7 @@ internal fun TextStyleInspectorBody(
                         )
                     }
                 }
-                1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                2 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextParamSlider(
                         label = "Espessura do Contorno",
                         valueText = String.format(Locale.US, "%.1f", cfg.strokeWidthDp),
@@ -846,7 +1227,7 @@ internal fun TextStyleInspectorBody(
                         }
                     )
                 }
-                2 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                3 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -881,7 +1262,7 @@ internal fun TextStyleInspectorBody(
                         )
                     }
                 }
-                3 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                4 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -978,6 +1359,15 @@ internal fun TextAnimationInspectorBody(
     val haptic = LocalHapticFeedback.current
     val prefs = LocalStudioPreferences.current
     var animTab by remember { mutableIntStateOf(0) }
+    val sharedClockMs = remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        val startNs = System.nanoTime()
+        while (isActive) {
+            sharedClockMs.longValue = (System.nanoTime() - startNs) / 1_000_000L
+            delay(33L)
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val animOptions = listOf("Entrada", "Saída", "Loop")
@@ -990,17 +1380,20 @@ internal fun TextAnimationInspectorBody(
 
         when (animTab) {
             0 -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextAnimationType.entries.forEach { anim ->
+                    items(TextAnimationType.entries, key = { "in_${it.name}" }) { anim ->
                         val selected = cfg.inAnimation == anim
-                        AnimationOptionPill(
+                        val demoClip = remember(anim) {
+                            buildInOutDemoClip(anim = anim, isOut = false)
+                        }
+                        AnimatedPreviewCard(
                             label = anim.label,
                             selected = selected,
+                            demoClip = demoClip,
+                            localMsProvider = { sharedClockMs.longValue % 1_550L },
                             onClick = {
                                 if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onUpdateClip(true) { c ->
@@ -1026,17 +1419,20 @@ internal fun TextAnimationInspectorBody(
                 }
             }
             1 -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextAnimationType.entries.forEach { anim ->
+                    items(TextAnimationType.entries, key = { "out_${it.name}" }) { anim ->
                         val selected = cfg.outAnimation == anim
-                        AnimationOptionPill(
+                        val demoClip = remember(anim) {
+                            buildInOutDemoClip(anim = anim, isOut = true)
+                        }
+                        AnimatedPreviewCard(
                             label = anim.label,
                             selected = selected,
+                            demoClip = demoClip,
+                            localMsProvider = { sharedClockMs.longValue % 1_550L },
                             onClick = {
                                 if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onUpdateClip(true) { c ->
@@ -1062,17 +1458,20 @@ internal fun TextAnimationInspectorBody(
                 }
             }
             else -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextLoopAnimation.entries.forEach { loop ->
+                    items(TextLoopAnimation.entries, key = { "loop_${it.name}" }) { loop ->
                         val selected = cfg.loopAnimation == loop
-                        AnimationOptionPill(
+                        val demoClip = remember(loop) {
+                            buildLoopDemoClip(loop)
+                        }
+                        AnimatedPreviewCard(
                             label = loop.label,
                             selected = selected,
+                            demoClip = demoClip,
+                            localMsProvider = { sharedClockMs.longValue % 60_000L },
                             onClick = {
                                 if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onUpdateClip(true) { c ->
@@ -1107,6 +1506,169 @@ internal fun TextAnimationInspectorBody(
                         }
                     )
                 }
+            }
+        }
+    }
+}
+
+private fun buildInOutDemoClip(anim: TextAnimationType, isOut: Boolean): Clip {
+    val demoText = when (anim) {
+        TextAnimationType.KINETIC_WORD_POP -> "Caly Pro"
+        TextAnimationType.TRACKING_EXPAND,
+        TextAnimationType.KINETIC_CHAR_UP,
+        TextAnimationType.TYPEWRITER,
+        TextAnimationType.DECODE_SCRAMBLE -> "CALY"
+        else -> "Caly"
+    }
+    val size = when (anim) {
+        TextAnimationType.KINETIC_WORD_POP -> 88f
+        TextAnimationType.TRACKING_EXPAND -> 94f
+        else -> 112f
+    }
+    val demoCfg = ClipTextConfig(
+        text = demoText,
+        fontStyle = if (anim == TextAnimationType.DECODE_SCRAMBLE || anim == TextAnimationType.TYPEWRITER) {
+            TextFontStyle.MONO_TECH
+        } else {
+            TextFontStyle.BOLD_DISPLAY
+        },
+        fontWeight = 800,
+        fontSizeSp = size,
+        textColorArgb = when (anim) {
+            TextAnimationType.GLITCH_RGB -> 0xFF00F0FFL
+            TextAnimationType.DECODE_SCRAMBLE -> 0xFF69F0AEL
+            else -> 0xFFFFFFFFL
+        },
+        shadowEnabled = false,
+        inAnimation = if (isOut) TextAnimationType.NONE else anim,
+        inDurationMs = 780L,
+        outAnimation = if (isOut) anim else TextAnimationType.NONE,
+        outDurationMs = 780L,
+        loopAnimation = TextLoopAnimation.NONE
+    )
+    return Clip(
+        id = "anim_demo_${if (isOut) "out" else "in"}_${anim.name}",
+        mediaUri = "caly://text/anim",
+        displayName = anim.label,
+        kind = MediaKind.TEXT,
+        startPositionMs = 0L,
+        trimEndMs = 1_550L,
+        sourceDurationMs = 1_550L,
+        textConfig = demoCfg
+    )
+}
+
+private fun buildLoopDemoClip(loop: TextLoopAnimation): Clip {
+    val demoCfg = ClipTextConfig(
+        text = if (loop == TextLoopAnimation.WAVE_CHARS) "CALY" else "Caly",
+        fontStyle = TextFontStyle.BOLD_DISPLAY,
+        fontWeight = 800,
+        fontSizeSp = 110f,
+        textColorArgb = when (loop) {
+            TextLoopAnimation.NEON_FLICKER -> 0xFF00F0FFL
+            TextLoopAnimation.RAINBOW_SHIFT -> 0xFFFF3D5AL
+            else -> 0xFFFFFFFFL
+        },
+        glowEnabled = loop == TextLoopAnimation.NEON_FLICKER,
+        glowColorArgb = 0xFF00E5FFL,
+        glowRadiusDp = 18f,
+        glowIntensity = 1.25f,
+        shadowEnabled = false,
+        inAnimation = TextAnimationType.NONE,
+        outAnimation = TextAnimationType.NONE,
+        loopAnimation = loop,
+        loopSpeed = 1.15f,
+        loopIntensity = 1.1f
+    )
+    return Clip(
+        id = "loop_demo_${loop.name}",
+        mediaUri = "caly://text/loop",
+        displayName = loop.label,
+        kind = MediaKind.TEXT,
+        startPositionMs = 0L,
+        trimEndMs = 60_000L,
+        sourceDurationMs = 60_000L,
+        textConfig = demoCfg
+    )
+}
+
+@Composable
+private fun AnimatedPreviewCard(
+    label: String,
+    selected: Boolean,
+    demoClip: Clip,
+    localMsProvider: () -> Long,
+    onClick: () -> Unit
+) {
+    val prefs = LocalStudioPreferences.current
+    val corner by animateDpAsState(
+        targetValue = if (selected) 14.dp else 18.dp,
+        animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
+        label = "animCardCorner"
+    )
+    val borderCol by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "animCardBorder"
+    )
+    val labelBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "animCardLabelBg"
+    )
+    val labelFg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "animCardLabelFg"
+    )
+    val safeCorner = corner.coerceAtLeast(4.dp)
+
+    Surface(
+        shape = RoundedCornerShape(safeCorner),
+        color = Color(0xFF0E1117),
+        border = BorderStroke(if (selected) 2.dp else 1.dp, borderCol),
+        modifier = Modifier
+            .width(94.dp)
+            .height(76.dp)
+            .clip(RoundedCornerShape(safeCorner))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clipToBounds()
+            ) {
+                val tMs = localMsProvider()
+                drawIntoCanvas { canvas ->
+                    CalyTextRenderer.drawTextClip(
+                        canvas = canvas.nativeCanvas,
+                        clip = demoClip,
+                        localMs = tMs,
+                        canvasWidth = size.width,
+                        canvasHeight = size.height
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(labelBg)
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = labelFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
