@@ -20,18 +20,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
+import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatAlignCenter
+import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.FormatItalic
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.Icon
@@ -44,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,15 +60,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.caly.studio.InspectorTab
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.ExpressiveSegmentedSelector
 import com.caly.studio.core.designsystem.LocalStudioPreferences
@@ -90,6 +105,306 @@ private val proTextPalette = listOf(
     0xFFF7E7CEL,
     0xFF90A4AEL
 )
+
+@Composable
+fun ExpressiveTextComposerBar(
+    clip: Clip,
+    onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit,
+    onSwitchTab: (InspectorTab) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cfg = clip.textConfig ?: ClipTextConfig()
+    val haptic = LocalHapticFeedback.current
+    val prefs = LocalStudioPreferences.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    var hasUnsavedTyping by remember(clip.id) { mutableStateOf(false) }
+    var fieldValue by remember(clip.id) {
+        val initial = cfg.text
+        val selection = if (initial == "Seu texto") {
+            TextRange(0, initial.length)
+        } else {
+            TextRange(initial.length)
+        }
+        mutableStateOf(TextFieldValue(text = initial, selection = selection))
+    }
+
+    LaunchedEffect(cfg.text) {
+        if (cfg.text != fieldValue.text) {
+            fieldValue = TextFieldValue(text = cfg.text, selection = TextRange(cfg.text.length))
+        }
+    }
+
+    LaunchedEffect(clip.id) {
+        kotlinx.coroutines.delay(90L)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    DisposableEffect(clip.id) {
+        onDispose {
+            if (hasUnsavedTyping) {
+                onUpdateClip(true) { it }
+            }
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .imePadding(),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 10.dp,
+        shadowElevation = 16.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ComposerQuickTabPill(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Estilos",
+                        onClick = {
+                            keyboardController?.hide()
+                            onSwitchTab(InspectorTab.TEXT_PRESETS)
+                        }
+                    )
+                    ComposerQuickTabPill(
+                        icon = Icons.Rounded.FontDownload,
+                        label = "Fonte",
+                        onClick = {
+                            keyboardController?.hide()
+                            onSwitchTab(InspectorTab.TEXT_FONT)
+                        }
+                    )
+                    ComposerQuickTabPill(
+                        icon = Icons.Rounded.FormatColorText,
+                        label = "Visual",
+                        onClick = {
+                            keyboardController?.hide()
+                            onSwitchTab(InspectorTab.TEXT_STYLE)
+                        }
+                    )
+                    ComposerQuickTabPill(
+                        icon = Icons.Rounded.Animation,
+                        label = "Animação",
+                        onClick = {
+                            keyboardController?.hide()
+                            onSwitchTab(InspectorTab.TEXT_ANIMATION)
+                        }
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            if (prefs.hapticFeedbackEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            keyboardController?.hide()
+                            onDone()
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (fieldValue.text.isEmpty()) {
+                            Text(
+                                text = "Digite seu texto...",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                            )
+                        }
+                        BasicTextField(
+                            value = fieldValue,
+                            onValueChange = { next ->
+                                fieldValue = next
+                                hasUnsavedTyping = true
+                                onUpdateClip(false) { c ->
+                                    val current = c.textConfig ?: ClipTextConfig()
+                                    c.copy(
+                                        displayName = next.text.replace('\n', ' ').ifBlank { "Texto" },
+                                        textConfig = current.copy(text = next.text)
+                                    )
+                                }
+                            },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                        )
+                    }
+                    if (fieldValue.text.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    fieldValue = TextFieldValue("")
+                                    hasUnsavedTyping = true
+                                    onUpdateClip(false) { c ->
+                                        val current = c.textConfig ?: ClipTextConfig()
+                                        c.copy(displayName = "Texto", textConfig = current.copy(text = ""))
+                                    }
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextIconToggleChip(
+                    icon = Icons.AutoMirrored.Rounded.FormatAlignLeft,
+                    selected = cfg.alignment == TextAlignment.LEFT,
+                    onClick = {
+                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateClip(true) { c -> c.copy(textConfig = (c.textConfig ?: ClipTextConfig()).copy(alignment = TextAlignment.LEFT)) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TextIconToggleChip(
+                    icon = Icons.Rounded.FormatAlignCenter,
+                    selected = cfg.alignment == TextAlignment.CENTER,
+                    onClick = {
+                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateClip(true) { c -> c.copy(textConfig = (c.textConfig ?: ClipTextConfig()).copy(alignment = TextAlignment.CENTER)) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TextIconToggleChip(
+                    icon = Icons.AutoMirrored.Rounded.FormatAlignRight,
+                    selected = cfg.alignment == TextAlignment.RIGHT,
+                    onClick = {
+                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateClip(true) { c -> c.copy(textConfig = (c.textConfig ?: ClipTextConfig()).copy(alignment = TextAlignment.RIGHT)) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TextLabelToggleChip(
+                    label = "AA",
+                    selected = cfg.allCaps,
+                    onClick = {
+                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateClip(true) { c ->
+                            val cur = c.textConfig ?: ClipTextConfig()
+                            c.copy(textConfig = cur.copy(allCaps = !cur.allCaps))
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TextIconToggleChip(
+                    icon = Icons.Rounded.FormatItalic,
+                    selected = cfg.italic,
+                    onClick = {
+                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateClip(true) { c ->
+                            val cur = c.textConfig ?: ClipTextConfig()
+                            c.copy(textConfig = cur.copy(italic = !cur.italic))
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerQuickTabPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
 
 @Composable
 internal fun TextEditInspectorBody(
@@ -197,7 +512,8 @@ internal fun TextEditInspectorBody(
 @Composable
 internal fun TextPresetsInspectorBody(
     clip: Clip,
-    onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit
+    onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit,
+    onTriggerAnimPreview: () -> Unit = {}
 ) {
     val cfg = clip.textConfig ?: ClipTextConfig()
     val haptic = LocalHapticFeedback.current
@@ -253,6 +569,7 @@ internal fun TextPresetsInspectorBody(
                             val cur = c.textConfig ?: ClipTextConfig()
                             c.copy(textConfig = cur.withPreset(preset))
                         }
+                        onTriggerAnimPreview()
                     }
             ) {
                 Column(
@@ -654,7 +971,8 @@ internal fun TextStyleInspectorBody(
 @Composable
 internal fun TextAnimationInspectorBody(
     clip: Clip,
-    onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit
+    onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit,
+    onTriggerAnimPreview: () -> Unit = {}
 ) {
     val cfg = clip.textConfig ?: ClipTextConfig()
     val haptic = LocalHapticFeedback.current
@@ -688,6 +1006,7 @@ internal fun TextAnimationInspectorBody(
                                 onUpdateClip(true) { c ->
                                     c.copy(textConfig = (c.textConfig ?: ClipTextConfig()).copy(inAnimation = anim))
                                 }
+                                onTriggerAnimPreview()
                             }
                         )
                     }
@@ -723,6 +1042,7 @@ internal fun TextAnimationInspectorBody(
                                 onUpdateClip(true) { c ->
                                     c.copy(textConfig = (c.textConfig ?: ClipTextConfig()).copy(outAnimation = anim))
                                 }
+                                onTriggerAnimPreview()
                             }
                         )
                     }
@@ -758,6 +1078,7 @@ internal fun TextAnimationInspectorBody(
                                 onUpdateClip(true) { c ->
                                     c.copy(textConfig = (c.textConfig ?: ClipTextConfig()).copy(loopAnimation = loop))
                                 }
+                                onTriggerAnimPreview()
                             }
                         )
                     }

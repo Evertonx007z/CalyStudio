@@ -108,7 +108,8 @@ object CalyTextRenderer {
         clip: Clip,
         localMs: Long,
         canvasWidth: Float,
-        canvasHeight: Float
+        canvasHeight: Float,
+        bypassInOutAnimation: Boolean = false
     ) {
         val config = clip.textConfig ?: return
         val rawDisplay = config.resolvedDisplayText
@@ -123,13 +124,13 @@ object CalyTextRenderer {
         val inDur = config.inDurationMs.coerceIn(80L, durMs)
         val outDur = config.outDurationMs.coerceIn(80L, durMs)
 
-        val inT = if (config.inAnimation != TextAnimationType.NONE && clampedLocal < inDur) {
+        val inT = if (!bypassInOutAnimation && config.inAnimation != TextAnimationType.NONE && clampedLocal < inDur) {
             (clampedLocal.toFloat() / inDur.toFloat()).coerceIn(0f, 1f)
         } else {
             1f
         }
         val remaining = durMs - clampedLocal
-        val outT = if (config.outAnimation != TextAnimationType.NONE && remaining < outDur) {
+        val outT = if (!bypassInOutAnimation && config.outAnimation != TextAnimationType.NONE && remaining < outDur) {
             (1f - remaining.toFloat() / outDur.toFloat()).coerceIn(0f, 1f)
         } else {
             0f

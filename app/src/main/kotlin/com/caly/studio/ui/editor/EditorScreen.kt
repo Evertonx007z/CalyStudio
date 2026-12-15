@@ -276,6 +276,40 @@ fun EditorScreen(
     var statusBannerNonce by remember { mutableStateOf(0) }
     var showAspectMenu by remember { mutableStateOf(false) }
     var showAddTrackMenu by remember { mutableStateOf(false) }
+    var textAnimPreviewNonce by remember { mutableStateOf(0) }
+    val textAnimPreviewLocalMs = remember { mutableLongStateOf(-1L) }
+    val textAnimPreviewProvider: () -> Long = remember(textAnimPreviewLocalMs) { { textAnimPreviewLocalMs.longValue } }
+
+    LaunchedEffect(uiState.inspectorTab) {
+        if (uiState.inspectorTab != InspectorTab.TEXT_EDIT) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
+    LaunchedEffect(textAnimPreviewNonce, uiState.isPlaying) {
+        if (textAnimPreviewNonce == 0 || uiState.isPlaying) {
+            textAnimPreviewLocalMs.longValue = -1L
+            return@LaunchedEffect
+        }
+        val sel = uiState.selectedClip
+        if (sel == null || sel.kind != MediaKind.TEXT) {
+            textAnimPreviewLocalMs.longValue = -1L
+            return@LaunchedEffect
+        }
+        val totalPreviewMs = sel.timelineDurationMs.coerceIn(700L, 2800L)
+        val startNs = System.nanoTime()
+        try {
+            while (isActive) {
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                if (elapsedMs >= totalPreviewMs) break
+                textAnimPreviewLocalMs.longValue = elapsedMs
+                withFrameNanos {}
+            }
+        } finally {
+            textAnimPreviewLocalMs.longValue = -1L
+        }
+    }
 
     LaunchedEffect(statusBannerNonce) {
         if (statusBannerText != null) {
@@ -816,6 +850,17 @@ fun EditorScreen(
         ) {
             val isLandscape = maxWidth > maxHeight
             val isWideProject = project.aspectRatio.ratio >= 1.25f
+            val isTextStaticEditMode = !uiState.isPlaying && (
+                uiState.inspectorTab == InspectorTab.TEXT_EDIT ||
+                    uiState.inspectorTab == InspectorTab.TEXT_PRESETS ||
+                    uiState.inspectorTab == InspectorTab.TEXT_FONT ||
+                    uiState.inspectorTab == InspectorTab.TEXT_STYLE ||
+                    uiState.inspectorTab == InspectorTab.TEXT_ANIMATION ||
+                    uiState.inspectorTab == InspectorTab.TRANSFORM
+                )
+            val isPortraitTextComposerOpen = !isLandscape &&
+                uiState.inspectorTab == InspectorTab.TEXT_EDIT &&
+                uiState.selectedClip?.kind == MediaKind.TEXT
 
             Column(modifier = Modifier.fillMaxSize()) {
                 EditorTopBar(
@@ -851,6 +896,9 @@ fun EditorScreen(
                             baseClip = activeBaseClip,
                             overlayClip = activeOverlayClip,
                             textClips = activeTextClips,
+                            selectedClipId = uiState.selectedClipId,
+                            bypassSelectedTextInOut = isTextStaticEditMode,
+                            textAnimPreviewLocalMsProvider = textAnimPreviewProvider,
                             manipulatedClip = manipClip,
                             showSafeGuides = prefs.showSafeGuides,
                             showTransformHandles = (uiState.inspectorTab == InspectorTab.TRANSFORM || uiState.inspectorTab == InspectorTab.KEYFRAMES) && manipClip != null,
@@ -886,6 +934,7 @@ fun EditorScreen(
                             playheadMs = playheadState.longValue,
                             onUpdateClip = onUpdateClip,
                             onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
+                            onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
                             onDetectBeats = onDetectBeats,
                             onClearBeats = onClearBeats,
                             onToggleKeyframe = onToggleKeyframe,
@@ -922,6 +971,9 @@ fun EditorScreen(
                         baseClip = activeBaseClip,
                         overlayClip = activeOverlayClip,
                         textClips = activeTextClips,
+                        selectedClipId = uiState.selectedClipId,
+                        bypassSelectedTextInOut = isTextStaticEditMode,
+                        textAnimPreviewLocalMsProvider = textAnimPreviewProvider,
                         manipulatedClip = manipClip,
                         showSafeGuides = prefs.showSafeGuides,
                         showTransformHandles = (uiState.inspectorTab == InspectorTab.TRANSFORM || uiState.inspectorTab == InspectorTab.KEYFRAMES) && manipClip != null,
@@ -1044,7 +1096,7 @@ fun EditorScreen(
                         }
                     }
 
-                    val showPortraitDock = !isLandscape && uiState.inspectorTab != InspectorTab.NONE
+                    val showPortraitDock = !isLandscape && uiState.inspectorTab != InspectorTab.NONE && !isPortraitTextComposerOpen
 
                     AnimatedContent(
                         targetState = showPortraitDock,
@@ -1062,6 +1114,7 @@ fun EditorScreen(
                                 playheadMs = playheadState.longValue,
                                 onUpdateClip = onUpdateClip,
                                 onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
+                                onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
                                 onDetectBeats = onDetectBeats,
                                 onClearBeats = onClearBeats,
                                 onToggleKeyframe = onToggleKeyframe,
@@ -1350,6 +1403,29 @@ fun EditorScreen(
                 }
             }
 
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isPortraitTextComposerOpen,
+                enter = slideInVertically(
+                    initialOffsetY = { it / 2 },
+                    animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)
+                ) + fadeIn(tween(150)),
+                exit = slideOutVertically(
+                    targetOffsetY = { it / 2 },
+                    animationSpec = CalyMotion.effectsSpring(prefs.motionPreference)
+                ) + fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                val activeText = uiState.selectedClip
+                if (activeText != null && activeText.kind == MediaKind.TEXT) {
+                    ExpressiveTextComposerBar(
+                        clip = activeText,
+                        onUpdateClip = onUpdateClip,
+                        onSwitchTab = { nextTab -> onSetInspectorTab(nextTab) },
+                        onDone = { onSetInspectorTab(InspectorTab.NONE) }
+                    )
+                }
+            }
+
             if (showAspectMenu || showAddTrackMenu) {
                 Box(
                     modifier = Modifier
@@ -1615,6 +1691,9 @@ private fun PreviewStage(
     baseClip: Clip?,
     overlayClip: Clip?,
     textClips: List<Clip>,
+    selectedClipId: String?,
+    bypassSelectedTextInOut: Boolean,
+    textAnimPreviewLocalMsProvider: () -> Long,
     manipulatedClip: Clip?,
     showSafeGuides: Boolean,
     showTransformHandles: Boolean,
@@ -1652,6 +1731,9 @@ private fun PreviewStage(
                 baseClip = baseClip,
                 overlayClip = overlayClip,
                 textClips = textClips,
+                selectedClipId = selectedClipId,
+                bypassSelectedTextInOut = bypassSelectedTextInOut,
+                textAnimPreviewLocalMsProvider = textAnimPreviewLocalMsProvider,
                 manipulatedClip = manipulatedClip,
                 showSafeGuides = showSafeGuides,
                 showTransformHandles = showTransformHandles,
@@ -1691,6 +1773,9 @@ private fun PreviewStage(
                     baseClip = baseClip,
                     overlayClip = overlayClip,
                     textClips = textClips,
+                    selectedClipId = selectedClipId,
+                    bypassSelectedTextInOut = bypassSelectedTextInOut,
+                    textAnimPreviewLocalMsProvider = textAnimPreviewLocalMsProvider,
                     manipulatedClip = manipulatedClip,
                     showSafeGuides = showSafeGuides,
                     showTransformHandles = showTransformHandles,
@@ -1786,6 +1871,9 @@ private fun PreviewCanvasContent(
     baseClip: Clip?,
     overlayClip: Clip?,
     textClips: List<Clip>,
+    selectedClipId: String?,
+    bypassSelectedTextInOut: Boolean,
+    textAnimPreviewLocalMsProvider: () -> Long,
     manipulatedClip: Clip?,
     showSafeGuides: Boolean,
     showTransformHandles: Boolean,
@@ -2011,16 +2099,24 @@ private fun PreviewCanvasContent(
         if (textClips.isNotEmpty()) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val posMs = playheadMsProvider()
+                val animOverrideMs = textAnimPreviewLocalMsProvider()
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
                     for (txt in textClips) {
-                        val localMs = (posMs - txt.startPositionMs).coerceIn(0L, txt.timelineDurationMs)
+                        val isAnimDemo = animOverrideMs >= 0L && txt.id == selectedClipId
+                        val localMs = if (isAnimDemo) {
+                            animOverrideMs.coerceIn(0L, txt.timelineDurationMs)
+                        } else {
+                            (posMs - txt.startPositionMs).coerceIn(0L, txt.timelineDurationMs)
+                        }
+                        val bypassInOut = !isAnimDemo && bypassSelectedTextInOut && txt.id == selectedClipId
                         CalyTextRenderer.drawTextClip(
                             canvas = native,
                             clip = txt,
                             localMs = localMs,
                             canvasWidth = size.width,
-                            canvasHeight = size.height
+                            canvasHeight = size.height,
+                            bypassInOutAnimation = bypassInOut
                         )
                     }
                 }
