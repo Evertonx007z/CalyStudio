@@ -116,11 +116,36 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "CalyStudio Desktop - Hardware-accelerated Video Editor"
             vendor = "BruxinCore"
+            modules("java.desktop", "java.management", "java.logging", "java.naming", "jdk.unsupported")
             windows {
                 menuGroup = "CalyStudio"
                 shortcut = true
                 dirChooser = true
+                iconFile.set(project.file("installer/assets/caly_icon.ico"))
             }
         }
+    }
+}
+
+tasks.register("buildWindowsInstaller") {
+    dependsOn("createDistributable")
+    doLast {
+        val candidates = listOf(
+            File(System.getenv("LOCALAPPDATA") ?: "", "Programs/Inno Setup 6/ISCC.exe"),
+            File(System.getenv("ProgramFiles(x86)") ?: "", "Inno Setup 6/ISCC.exe"),
+            File(System.getenv("ProgramFiles") ?: "", "Inno Setup 6/ISCC.exe")
+        )
+        val iscc = candidates.firstOrNull { it.exists() }
+            ?: error("Inno Setup 6 (ISCC.exe) not found. Install JRSoftware.InnoSetup.")
+        val issFile = project.file("installer/CalyStudio.iss")
+        val proc = ProcessBuilder(iscc.absolutePath, issFile.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        if (code != 0) {
+            error("Inno Setup failed ($code):\n$output")
+        }
+        logger.lifecycle(output)
     }
 }

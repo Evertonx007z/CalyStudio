@@ -8,11 +8,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -31,6 +34,7 @@ import com.caly.studio.desktop.theme.CalyDesktopTheme
 import com.caly.studio.desktop.ui.DesktopEditorScreen
 import com.caly.studio.desktop.ui.DesktopHomeScreen
 import com.caly.studio.desktop.ui.DesktopSettingsDialog
+import org.jetbrains.skia.Image as SkiaImage
 import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.DnDConstants
 import java.awt.dnd.DropTarget
@@ -38,12 +42,26 @@ import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
 import java.io.File
 
-fun main() = application {
+fun main(args: Array<String>) = application {
     val controller = remember { DesktopStudioController() }
+    val windowIcon = remember {
+        runCatching {
+            val stream = DesktopStudioController::class.java.classLoader.getResourceAsStream("caly_icon.png")
+            stream?.use { BitmapPainter(SkiaImage.makeFromEncoded(it.readBytes()).toComposeImageBitmap()) }
+        }.getOrNull()
+    }
     val windowState = rememberWindowState(
         size = DpSize(1440.dp, 900.dp),
         position = WindowPosition(Alignment.Center)
     )
+
+    LaunchedEffect(Unit) {
+        val calyArg = args.firstOrNull { it.endsWith(".caly", ignoreCase = true) }
+        if (calyArg != null) {
+            val f = File(calyArg)
+            if (f.exists()) controller.importCalyFile(f)
+        }
+    }
 
     Window(
         onCloseRequest = {
@@ -51,6 +69,7 @@ fun main() = application {
             exitApplication()
         },
         state = windowState,
+        icon = windowIcon,
         title = "CalyStudio Desktop",
         onPreviewKeyEvent = { event ->
             if (event.type != KeyEventType.KeyDown) return@Window false
