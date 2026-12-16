@@ -714,7 +714,11 @@ class DesktopStudioController {
             desiredStartMs = desiredStartMs,
             playheadMs = _state.value.playheadMs
         )
-        applyProject(result.project, recordHistory = commitHistory, snapGuideMs = result.snapGuideMs)
+        applyProject(
+            result.project,
+            recordHistory = commitHistory,
+            snapGuideMs = if (commitHistory) null else result.snapGuideMs
+        )
         refreshPreviewFrames(_state.value.playheadMs, streaming = false)
     }
 

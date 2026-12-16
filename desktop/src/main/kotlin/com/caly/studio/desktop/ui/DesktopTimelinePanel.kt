@@ -164,10 +164,9 @@ fun DesktopTimelinePanel(
 
     val pps = state.pixelsPerSecond.coerceIn(24f, 320f)
     val density = LocalDensity.current
-    val startPadDp = 22.dp
-    val startPadPx = with(density) { startPadDp.toPx() }
+    val startPadPx = 0f
     val totalTimelineMs = max(project.totalDurationMs + 15_000L, 45_000L)
-    val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() } + startPadDp * 2
+    val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() }
     val trackHeaderWidth = 178.dp
     val trackHeight = state.preferences.timelineTrackHeightDp.coerceIn(44, 84).dp
     val trackSpacing = 6.dp
@@ -634,7 +633,7 @@ private fun DesktopDraggableClipBlock(
         (dragController.originStartMs / 1000f) * pps + dragController.accumX
     } else {
         baseLeftPx
-    }).coerceAtLeast(0f) - handleWPx
+    }).coerceAtLeast(0f)
 
     val effectiveTopPx = if (isLifted) {
         (trackTopPx + dragController.accumY).coerceAtLeast(0f)
@@ -642,7 +641,7 @@ private fun DesktopDraggableClipBlock(
         trackTopPx
     }
 
-    val widthDp = with(density) { ((clip.timelineDurationMs / 1000f) * pps).coerceAtLeast(32f).toDp() }
+    val widthDp = with(density) { ((clip.timelineDurationMs / 1000f) * pps).coerceAtLeast(36f).toDp() }
     val accent = Color(track.accentColorArgb)
 
     val borderColor by animateColorAsState(
@@ -653,10 +652,7 @@ private fun DesktopDraggableClipBlock(
         targetValue = if (isSelected || isLifted) 2.2.dp else 1.dp,
         animationSpec = DesktopMotion.spatialSpring(prefs.motionPreference)
     )
-    val bodyCorner by animateDpAsState(
-        targetValue = if (showHandles) 2.dp else 12.dp,
-        animationSpec = DesktopMotion.effectsSpring(prefs.motionPreference)
-    )
+    val clipCorner = 10.dp
     val liftScale by animateFloatAsState(
         targetValue = if (isLifted) 1.035f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
@@ -666,17 +662,16 @@ private fun DesktopDraggableClipBlock(
         modifier = Modifier
             .zIndex(if (isLifted) 25f else if (isSelected) 10f else 1f)
             .offset { IntOffset(effectiveLeftPx.roundToInt(), effectiveTopPx.roundToInt()) }
-            .width(widthDp + handleW * 2)
+            .width(widthDp)
             .height(trackHeight)
             .graphicsLayer { scaleX = liftScale; scaleY = liftScale }
     ) {
         Box(
             modifier = Modifier
-                .padding(horizontal = handleW)
                 .fillMaxSize()
-                .clip(RoundedCornerShape(bodyCorner.coerceAtLeast(0.dp)))
+                .clip(RoundedCornerShape(clipCorner))
                 .background(accent.copy(alpha = if (clip.kind == MediaKind.AUDIO) 0.30f else 0.26f))
-                .border(borderWidth.coerceAtLeast(0.dp), borderColor, RoundedCornerShape(bodyCorner.coerceAtLeast(0.dp)))
+                .border(borderWidth.coerceAtLeast(0.dp), borderColor, RoundedCornerShape(clipCorner))
                 .pointerInput(clip.id) {
                     detectTapGestures { controller.selectClip(latestClip.id) }
                 }
@@ -850,7 +845,9 @@ private fun DesktopDraggableClipBlock(
             }
 
             Row(
-                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = if (showHandles) handleW + 5.dp else 6.dp, end = if (showHandles) handleW + 5.dp else 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -959,8 +956,8 @@ private fun DesktopDraggableClipBlock(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val localPlayheadMs = playheadMsProvider() - clip.startPositionMs
                 val trackY = size.height - 12.dp.toPx()
-                val bodyW = (size.width - handleWPx * 2f).coerceAtLeast(1f)
-                fun xForMs(ms: Long): Float = handleWPx + ((ms / 1000f) * pps).coerceIn(0f, bodyW)
+                val bodyW = size.width.coerceAtLeast(1f)
+                fun xForMs(ms: Long): Float = ((ms / 1000f) * pps).coerceIn(4f, (bodyW - 4f).coerceAtLeast(4f))
 
                 if (kfTimes.size >= 2) {
                     val startX = xForMs(kfTimes.first())
