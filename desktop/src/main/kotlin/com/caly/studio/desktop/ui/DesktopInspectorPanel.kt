@@ -1,5 +1,11 @@
 package com.caly.studio.desktop.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,6 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -31,8 +39,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -174,24 +180,31 @@ fun DesktopInspectorPanel(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
-                when (activeTab) {
-                    DesktopInspectorTab.TRANSFORM -> TransformInspectorSection(clip, localMs, controller)
-                    DesktopInspectorTab.COLOR -> ColorInspectorSection(clip, localMs, controller)
-                    DesktopInspectorTab.SPEED -> SpeedInspectorSection(clip, controller)
-                    DesktopInspectorTab.KEYFRAMES -> KeyframeInspectorSection(clip, localMs, controller)
-                    DesktopInspectorTab.AUDIO -> AudioInspectorSection(clip, localMs, controller)
-                    DesktopInspectorTab.TEXT -> TextInspectorSection(clip, controller)
-                    DesktopInspectorTab.VOICE_AI -> DesktopVoiceAiPanel(clip, state, controller)
-                    DesktopInspectorTab.IMAGE_AI -> DesktopImageAiPanel(clip, state, controller)
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = {
+                    (fadeIn(tween(170)) + slideInHorizontally(tween(190)) { it / 16 }) togetherWith fadeOut(tween(110))
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { tab ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val localMs = (state.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+                    when (tab) {
+                        DesktopInspectorTab.TRANSFORM -> TransformInspectorSection(clip, localMs, controller)
+                        DesktopInspectorTab.COLOR -> ColorInspectorSection(clip, localMs, controller)
+                        DesktopInspectorTab.SPEED -> SpeedInspectorSection(clip, controller)
+                        DesktopInspectorTab.KEYFRAMES -> KeyframeInspectorSection(clip, localMs, controller)
+                        DesktopInspectorTab.AUDIO -> AudioInspectorSection(clip, localMs, controller)
+                        DesktopInspectorTab.TEXT -> TextInspectorSection(clip, controller)
+                        DesktopInspectorTab.VOICE_AI -> DesktopVoiceAiPanel(clip, state, controller)
+                        DesktopInspectorTab.IMAGE_AI -> DesktopImageAiPanel(clip, state, controller)
+                    }
                 }
             }
         }
@@ -529,7 +542,7 @@ private fun AudioInspectorSection(
         Text("Áudio e Equalizador", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         IconButton(onClick = { controller.toggleSelectedClipMute() }, modifier = Modifier.size(30.dp)) {
             Icon(
-                if (clip.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                if (clip.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = "Silenciar",
                 tint = if (clip.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             )
@@ -722,11 +735,11 @@ private fun InspectorSlider(
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
             Text(formatted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
         }
-        Slider(
+        DesktopStudioSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             valueRange = range,
-            modifier = Modifier.height(28.dp)
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

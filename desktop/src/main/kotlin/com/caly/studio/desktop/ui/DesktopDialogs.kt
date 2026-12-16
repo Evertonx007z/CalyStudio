@@ -137,59 +137,54 @@ fun DesktopExportDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Resolução", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ExportResolution.entries.forEach { res ->
-                            FilterChip(
-                                selected = settings.resolution == res,
-                                onClick = {
-                                    controller.setExportSettings(settings.withAdaptedBitrate(resolution = res, aspectRatio = project.aspectRatio))
-                                },
-                                label = { Text(res.label) }
-                            )
-                        }
-                    }
+                    DesktopSegmentedSelector(
+                        options = ExportResolution.entries,
+                        selected = settings.resolution,
+                        labelOf = { it.label },
+                        onSelect = { res ->
+                            controller.setExportSettings(settings.withAdaptedBitrate(resolution = res, aspectRatio = project.aspectRatio))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Taxa de Quadros", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(24, 30, 60).forEach { fps ->
-                            FilterChip(
-                                selected = settings.frameRate == fps,
-                                onClick = {
-                                    controller.setExportSettings(settings.withAdaptedBitrate(frameRate = fps, aspectRatio = project.aspectRatio))
-                                },
-                                label = { Text("$fps fps") }
-                            )
-                        }
-                    }
+                    DesktopSegmentedSelector(
+                        options = listOf(24, 30, 60),
+                        selected = settings.frameRate,
+                        labelOf = { "$it fps" },
+                        onSelect = { fps ->
+                            controller.setExportSettings(settings.withAdaptedBitrate(frameRate = fps, aspectRatio = project.aspectRatio))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Codec de Vídeo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ExportCodec.entries.forEach { codec ->
-                            FilterChip(
-                                selected = settings.codec == codec,
-                                onClick = {
-                                    controller.setExportSettings(settings.withAdaptedBitrate(codec = codec, aspectRatio = project.aspectRatio))
-                                },
-                                label = { Text(codec.label) }
-                            )
-                        }
-                    }
+                    DesktopSegmentedSelector(
+                        options = ExportCodec.entries,
+                        selected = settings.codec,
+                        labelOf = { it.label },
+                        onSelect = { codec ->
+                            controller.setExportSettings(settings.withAdaptedBitrate(codec = codec, aspectRatio = project.aspectRatio))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 val range = settings.sliderRange(project.aspectRatio)
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Taxa de Bits (Bitrate)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Text("${settings.bitrateMbps} Mbps", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
-                    Slider(
+                    DesktopStudioSlider(
                         value = settings.bitrateMbps.toFloat().coerceIn(range.start, range.endInclusive),
                         onValueChange = { controller.setExportSettings(settings.copy(bitrateMbps = it.roundToInt())) },
-                        valueRange = range
+                        valueRange = range,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
@@ -248,52 +243,49 @@ fun DesktopSettingsDialog(
             Column(modifier = Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Superfície e Tema", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    DesktopSegmentedSelector(
+                        options = SurfaceThemeMode.entries,
+                        selected = prefs.surfaceMode,
+                        labelOf = {
+                            when (it) {
+                                SurfaceThemeMode.AMOLED_BLACK -> "AMOLED"
+                                SurfaceThemeMode.DARK -> "Escuro"
+                                SurfaceThemeMode.LIGHT -> "Claro"
+                                SurfaceThemeMode.SYSTEM -> "Sistema"
+                            }
+                        },
+                        onSelect = { mode -> controller.updatePreferences { it.copy(surfaceMode = mode) } },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Cor de Destaque", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val modeLabels = listOf(
-                            SurfaceThemeMode.AMOLED_BLACK to "AMOLED",
-                            SurfaceThemeMode.DARK to "Escuro",
-                            SurfaceThemeMode.LIGHT to "Claro",
-                            SurfaceThemeMode.SYSTEM to "Sistema"
-                        )
-                        modeLabels.forEach { (mode, label) ->
-                            FilterChip(
-                                selected = prefs.surfaceMode == mode,
-                                onClick = { controller.updatePreferences { it.copy(surfaceMode = mode) } },
-                                label = { Text(label) }
+                        DesktopColorGenerator.presets.forEach { preset ->
+                            DesktopColorSwatch(
+                                color = Color(preset.argb),
+                                selected = prefs.seedColorArgb == preset.argb,
+                                onClick = {
+                                    controller.updatePreferences { it.copy(seedColorArgb = preset.argb, useDynamicColor = false) }
+                                }
                             )
                         }
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Cor de Destaque", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DesktopColorGenerator.presets.forEach { preset ->
-                            val swatch = Color(preset.argb)
-                            val selected = prefs.seedColorArgb == preset.argb
-                            Surface(
-                                shape = CircleShape,
-                                color = swatch,
-                                border = if (selected) BorderStroke(2.5.dp, Color.White) else null,
-                                modifier = Modifier.size(30.dp).clip(CircleShape).clickable {
-                                    controller.updatePreferences { it.copy(seedColorArgb = preset.argb, useDynamicColor = false) }
-                                }
-                            ) {}
-                        }
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val currentHue = DesktopColorGenerator.extractHue(Color(prefs.seedColorArgb))
                     Text("Matiz Personalizado", style = MaterialTheme.typography.labelMedium)
-                    Slider(
+                    DesktopStudioSlider(
                         value = currentHue,
                         onValueChange = { hue ->
                             controller.updatePreferences {
                                 it.copy(seedColorArgb = DesktopColorGenerator.colorFromHue(hue), useDynamicColor = false)
                             }
                         },
-                        valueRange = 0f..360f
+                        valueRange = 0f..360f,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 

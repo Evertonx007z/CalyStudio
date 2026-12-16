@@ -202,6 +202,12 @@ object DesktopMotion {
         MotionPreference.STANDARD -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 680f)
         MotionPreference.REDUCED -> tween(80)
     }
+
+    fun <T> snappyPressSpring(pref: MotionPreference): FiniteAnimationSpec<T> = when (pref) {
+        MotionPreference.EXPRESSIVE -> spring(dampingRatio = 0.62f, stiffness = 620f)
+        MotionPreference.STANDARD -> spring(dampingRatio = 0.85f, stiffness = 700f)
+        MotionPreference.REDUCED -> tween(70)
+    }
 }
 
 object DesktopCalyIcons {
