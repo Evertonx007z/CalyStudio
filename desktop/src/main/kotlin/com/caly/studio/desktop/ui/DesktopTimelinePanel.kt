@@ -10,8 +10,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -65,20 +69,27 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -92,19 +103,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.MediaKind
+import com.caly.studio.core.model.MotionPreference
 import com.caly.studio.core.model.Track
 import com.caly.studio.core.model.TrackType
+import com.caly.studio.core.timeline.TimelineEngine
+import com.caly.studio.desktop.state.DesktopAudioMorphEffectEvent
 import com.caly.studio.desktop.state.DesktopDeleteEffectEvent
 import com.caly.studio.desktop.state.DesktopSplitEffectEvent
 import com.caly.studio.desktop.state.DesktopStudioController
 import com.caly.studio.desktop.state.DesktopStudioState
 import com.caly.studio.desktop.theme.DesktopMotion
 import com.caly.studio.desktop.theme.LocalDesktopPreferences
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private class DesktopClipDragController {
+    var activeClipId by mutableStateOf<String?>(null)
+    var originStartMs: Long = 0L
+    var originTrackIndex: Int = 0
+    var targetTrackId by mutableStateOf("")
+    var accumX by mutableFloatStateOf(0f)
+    var accumY by mutableFloatStateOf(0f)
+    var hoveredAudioTrackId by mutableStateOf<String?>(null)
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -116,6 +144,7 @@ fun DesktopTimelinePanel(
     val project = state.activeProject ?: return
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
+    val dragController = remember { DesktopClipDragController() }
     var showAddTrackMenu by remember { mutableStateOf(false) }
 
     val pps = state.pixelsPerSecond.coerceIn(24f, 320f)
@@ -124,24 +153,15 @@ fun DesktopTimelinePanel(
     val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() }
     val trackHeaderWidth = 178.dp
     val trackHeight = 56.dp
+    val trackSpacing = 6.dp
+    val trackHeightPx = with(density) { trackHeight.toPx() }
+    val trackSpacingPx = with(density) { trackSpacing.toPx() }
+    val trackStridePx = trackHeightPx + trackSpacingPx
+    val totalTracksHeightDp = (trackHeight + trackSpacing) * project.tracks.size + 12.dp
 
-    val splitProgress = remember { Animatable(1f) }
-    LaunchedEffect(state.splitEffect?.nonce) {
-        if (state.splitEffect != null) {
-            splitProgress.snapTo(0f)
-            splitProgress.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
-            controller.clearSplitEffect()
-        }
-    }
-
-    val deleteProgress = remember { Animatable(1f) }
-    LaunchedEffect(state.deleteEffect?.nonce) {
-        if (state.deleteEffect != null) {
-            deleteProgress.snapTo(0f)
-            deleteProgress.animateTo(1f, tween(290, easing = FastOutSlowInEasing))
-            controller.clearDeleteEffect()
-        }
-    }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val errorColor = MaterialTheme.colorScheme.error
 
     Surface(
         modifier = modifier,
@@ -185,7 +205,7 @@ fun DesktopTimelinePanel(
                         icon = Icons.Rounded.DeleteOutline,
                         label = "Excluir",
                         enabled = state.selectedClip != null,
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = errorColor,
                         onClick = { controller.deleteSelectedClip() }
                     )
 
@@ -273,11 +293,15 @@ fun DesktopTimelinePanel(
                             .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(vScroll)
+                            .padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(trackSpacing)
                     ) {
                         project.tracks.forEach { track ->
                             TrackHeaderCell(
                                 track = track,
                                 height = trackHeight,
+                                isDropHighlighted = dragController.hoveredAudioTrackId == track.id ||
+                                    (dragController.activeClipId != null && dragController.targetTrackId == track.id),
                                 onToggleMute = { controller.toggleTrackMute(track.id) },
                                 onToggleVisibility = { controller.toggleTrackVisibility(track.id) },
                                 onToggleLock = { controller.toggleTrackLock(track.id) }
@@ -310,37 +334,135 @@ fun DesktopTimelinePanel(
                                 .width(contentWidthDp)
                                 .verticalScroll(vScroll)
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                project.tracks.forEach { track ->
-                                    TrackLaneRow(
-                                        track = track,
-                                        state = state,
-                                        controller = controller,
-                                        pps = pps,
-                                        height = trackHeight,
-                                        splitEffect = state.splitEffect?.takeIf { it.trackId == track.id },
-                                        splitProgress = splitProgress.value,
-                                        deleteEffect = state.deleteEffect?.takeIf { it.trackId == track.id },
-                                        deleteProgress = deleteProgress.value
+                            Box(
+                                modifier = Modifier
+                                    .width(contentWidthDp)
+                                    .height(totalTracksHeightDp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { controller.selectClip(null) }
+                                    }
+                            ) {
+                                val topPadPx = with(density) { 6.dp.toPx() }
+
+                                project.tracks.forEachIndexed { idx, track ->
+                                    val laneTopPx = topPadPx + idx * trackStridePx
+                                    val isAudioHover = dragController.hoveredAudioTrackId == track.id
+                                    val isTrackTarget = dragController.activeClipId != null && dragController.targetTrackId == track.id
+                                    val laneTint = when {
+                                        isAudioHover -> Color(track.accentColorArgb).copy(alpha = 0.24f)
+                                        isTrackTarget -> Color(track.accentColorArgb).copy(alpha = 0.12f)
+                                        else -> Color.Transparent
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(0, laneTopPx.roundToInt()) }
+                                            .fillMaxWidth()
+                                            .height(trackHeight)
+                                            .background(laneTint)
+                                            .border(
+                                                width = if (isAudioHover) 1.5.dp else 0.5.dp,
+                                                color = if (isAudioHover) Color(track.accentColorArgb) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                                            )
                                     )
                                 }
-                            }
 
-                            state.snapGuideMs?.let { snapMs ->
-                                val snapX = ((snapMs / 1000f) * pps).roundToInt()
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(snapX, 0) }
-                                        .width(2.dp)
-                                        .fillMaxHeight()
-                                        .background(Color(0xFF00E5FF))
-                                )
+                                project.tracks.forEachIndexed { trackIndex, track ->
+                                    val trackTopPx = topPadPx + trackIndex * trackStridePx
+                                    track.clips.forEach { clip ->
+                                        DesktopDraggableClipBlock(
+                                            clip = clip,
+                                            track = track,
+                                            trackIndex = trackIndex,
+                                            allTracks = project.tracks,
+                                            isSelected = clip.id == state.selectedClipId,
+                                            trackTopPx = trackTopPx,
+                                            trackHeight = trackHeight,
+                                            trackStridePx = trackStridePx,
+                                            pps = pps,
+                                            playheadMsProvider = { state.playheadMs },
+                                            thumbnails = state.clipThumbnails[clip.id].orEmpty(),
+                                            waveform = state.clipWaveforms[clip.id],
+                                            dragController = dragController,
+                                            controller = controller
+                                        )
+                                    }
+                                }
+
+                                state.snapGuideMs?.let { snapMs ->
+                                    val snapX = ((snapMs / 1000f) * pps).roundToInt()
+                                    Box(
+                                        modifier = Modifier
+                                            .zIndex(30f)
+                                            .offset { IntOffset(snapX, 0) }
+                                            .width(2.dp)
+                                            .fillMaxHeight()
+                                            .background(Color(0xFF00E5FF))
+                                    )
+                                }
+
+                                state.splitEffect?.let { ev ->
+                                    val tIdx = project.tracks.indexOfFirst { it.id == ev.trackId }
+                                    if (tIdx >= 0) {
+                                        val centerX = (ev.splitPositionMs / 1000f) * pps
+                                        val topY = topPadPx + tIdx * trackStridePx
+                                        Box(modifier = Modifier.fillMaxSize().zIndex(40f)) {
+                                            DesktopSplitScissorOverlay(
+                                                event = ev,
+                                                centerX = centerX,
+                                                trackTopY = topY,
+                                                trackHeightPx = trackHeightPx,
+                                                accentColor = primaryColor,
+                                                sparkColor = tertiaryColor,
+                                                onFinished = { controller.clearSplitEffect() }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                state.deleteEffect?.let { ev ->
+                                    val tIdx = project.tracks.indexOfFirst { it.id == ev.trackId }
+                                    if (tIdx >= 0) {
+                                        val leftX = (ev.startPositionMs / 1000f) * pps
+                                        val widthPx = ((ev.durationMs / 1000f) * pps).coerceAtLeast(28f)
+                                        val topY = topPadPx + tIdx * trackStridePx
+                                        Box(modifier = Modifier.fillMaxSize().zIndex(40f)) {
+                                            DesktopDeleteDissolveOverlay(
+                                                event = ev,
+                                                clipLeftX = leftX,
+                                                clipWidthPx = widthPx,
+                                                trackTopY = topY,
+                                                trackHeightPx = trackHeightPx,
+                                                errorColor = errorColor,
+                                                onFinished = { controller.clearDeleteEffect() }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                state.audioMorphEffect?.let { ev ->
+                                    val tIdx = project.tracks.indexOfFirst { it.id == ev.trackId }
+                                    if (tIdx >= 0) {
+                                        val leftX = (ev.startPositionMs / 1000f) * pps
+                                        val widthPx = ((ev.durationMs / 1000f) * pps).coerceAtLeast(28f)
+                                        val topY = topPadPx + tIdx * trackStridePx
+                                        Box(modifier = Modifier.fillMaxSize().zIndex(40f)) {
+                                            DesktopAudioMorphOverlay(
+                                                event = ev,
+                                                clipLeftX = leftX,
+                                                clipWidthPx = widthPx,
+                                                trackTopY = topY,
+                                                trackHeightPx = trackHeightPx,
+                                                onFinished = { controller.clearAudioMorphEffect() }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
                     val playheadPx = ((state.playheadMs / 1000f) * pps) - hScroll.value
-                    val primaryColor = MaterialTheme.colorScheme.primary
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         if (playheadPx in -20f..(size.width + 20f)) {
                             drawLine(
@@ -362,6 +484,609 @@ fun DesktopTimelinePanel(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DesktopDraggableClipBlock(
+    clip: Clip,
+    track: Track,
+    trackIndex: Int,
+    allTracks: List<Track>,
+    isSelected: Boolean,
+    trackTopPx: Float,
+    trackHeight: Dp,
+    trackStridePx: Float,
+    pps: Float,
+    playheadMsProvider: () -> Long,
+    thumbnails: List<ImageBitmap>,
+    waveform: FloatArray?,
+    dragController: DesktopClipDragController,
+    controller: DesktopStudioController
+) {
+    val prefs = LocalDesktopPreferences.current
+    val density = LocalDensity.current
+    val handleW = 11.dp
+    val handleWPx = with(density) { handleW.toPx() }
+
+    val latestClip by rememberUpdatedState(clip)
+    val latestTrack by rememberUpdatedState(track)
+    val latestTrackIndex by rememberUpdatedState(trackIndex)
+    val latestAllTracks by rememberUpdatedState(allTracks)
+    val latestPps by rememberUpdatedState(pps)
+
+    val isLifted = dragController.activeClipId == clip.id
+    val showHandles = isSelected && !isLifted && !track.isLocked
+
+    val baseLeftPx = (clip.startPositionMs / 1000f) * pps
+    val effectiveLeftPx = (if (isLifted) {
+        (dragController.originStartMs / 1000f) * pps + dragController.accumX
+    } else {
+        baseLeftPx
+    }).coerceAtLeast(0f) - handleWPx
+
+    val effectiveTopPx = if (isLifted) {
+        (trackTopPx + dragController.accumY).coerceAtLeast(0f)
+    } else {
+        trackTopPx
+    }
+
+    val widthDp = with(density) { ((clip.timelineDurationMs / 1000f) * pps).coerceAtLeast(32f).toDp() }
+    val accent = Color(track.accentColorArgb)
+
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected || isLifted) MaterialTheme.colorScheme.primary else accent.copy(alpha = 0.55f),
+        animationSpec = DesktopMotion.effectsSpring(prefs.motionPreference)
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isSelected || isLifted) 2.2.dp else 1.dp,
+        animationSpec = DesktopMotion.spatialSpring(prefs.motionPreference)
+    )
+    val bodyCorner by animateDpAsState(
+        targetValue = if (showHandles) 2.dp else 12.dp,
+        animationSpec = DesktopMotion.effectsSpring(prefs.motionPreference)
+    )
+    val liftScale by animateFloatAsState(
+        targetValue = if (isLifted) 1.035f else 1f,
+        animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
+    )
+
+    Box(
+        modifier = Modifier
+            .zIndex(if (isLifted) 25f else if (isSelected) 10f else 1f)
+            .offset { IntOffset(effectiveLeftPx.roundToInt(), effectiveTopPx.roundToInt()) }
+            .width(widthDp + handleW * 2)
+            .height(trackHeight)
+            .graphicsLayer { scaleX = liftScale; scaleY = liftScale }
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = handleW)
+                .fillMaxSize()
+                .clip(RoundedCornerShape(bodyCorner.coerceAtLeast(0.dp)))
+                .background(accent.copy(alpha = if (clip.kind == MediaKind.AUDIO) 0.30f else 0.26f))
+                .border(borderWidth.coerceAtLeast(0.dp), borderColor, RoundedCornerShape(bodyCorner.coerceAtLeast(0.dp)))
+                .pointerInput(clip.id) {
+                    detectTapGestures { controller.selectClip(latestClip.id) }
+                }
+                .pointerInput(clip.id) {
+                    detectDragGestures(
+                        onDragStart = {
+                            if (latestTrack.isLocked) return@detectDragGestures
+                            controller.selectClip(latestClip.id)
+                            dragController.originStartMs = latestClip.startPositionMs
+                            dragController.originTrackIndex = latestTrackIndex
+                            dragController.targetTrackId = latestTrack.id
+                            dragController.accumX = 0f
+                            dragController.accumY = 0f
+                            dragController.hoveredAudioTrackId = null
+                            dragController.activeClipId = latestClip.id
+                        },
+                        onDragCancel = {
+                            dragController.activeClipId = null
+                            dragController.hoveredAudioTrackId = null
+                            controller.clearSnapGuide()
+                        },
+                        onDragEnd = {
+                            if (dragController.activeClipId != latestClip.id) return@detectDragGestures
+                            val desiredStartMs = (dragController.originStartMs + (dragController.accumX / latestPps * 1000f).toLong()).coerceAtLeast(0L)
+                            val hoveredAudioId = dragController.hoveredAudioTrackId
+                            val targetId = dragController.targetTrackId
+                            dragController.activeClipId = null
+                            dragController.hoveredAudioTrackId = null
+                            controller.clearSnapGuide()
+                            if (hoveredAudioId != null && latestClip.kind == MediaKind.VIDEO) {
+                                controller.convertVideoClipToAudio(latestClip.id, hoveredAudioId, desiredStartMs, keepOriginalVideoMuted = true)
+                            } else {
+                                controller.moveClip(latestClip.id, targetId, desiredStartMs, commitHistory = true)
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            if (dragController.activeClipId != latestClip.id) return@detectDragGestures
+                            change.consume()
+                            dragController.accumX += dragAmount.x
+                            dragController.accumY += dragAmount.y
+
+                            val trackOffset = (dragController.accumY / trackStridePx).roundToInt()
+                            val targetIdx = (dragController.originTrackIndex + trackOffset).coerceIn(0, latestAllTracks.lastIndex)
+                            val hoveredTrack = latestAllTracks[targetIdx]
+
+                            if (latestClip.kind == MediaKind.VIDEO && hoveredTrack.type == TrackType.AUDIO && !hoveredTrack.isLocked) {
+                                dragController.hoveredAudioTrackId = hoveredTrack.id
+                                dragController.targetTrackId = latestTrack.id
+                            } else {
+                                dragController.hoveredAudioTrackId = null
+                                val compatible = hoveredTrack.type in TimelineEngine.compatibleTrackTypes(latestClip.kind) && !hoveredTrack.isLocked
+                                if (compatible) {
+                                    dragController.targetTrackId = hoveredTrack.id
+                                }
+                                val desiredStartMs = (dragController.originStartMs + (dragController.accumX / latestPps * 1000f).toLong()).coerceAtLeast(0L)
+                                controller.moveClip(latestClip.id, dragController.targetTrackId, desiredStartMs, commitHistory = false)
+                            }
+                        }
+                    )
+                }
+        ) {
+            if (thumbnails.isNotEmpty()) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    thumbnails.forEach { bmp ->
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.72f,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.16f)))
+            } else if (waveform != null && waveform.isNotEmpty() && clip.kind == MediaKind.AUDIO) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp)) {
+                    val count = waveform.size
+                    val barW = (size.width / count.coerceAtLeast(1)).coerceAtLeast(2f)
+                    val centerY = size.height * 0.5f
+                    val strokeW = (barW * 0.56f).coerceIn(1.8f, 4.2f)
+                    for (i in waveform.indices) {
+                        val h = (waveform[i] * size.height * 0.85f).coerceAtLeast(4f)
+                        val x = i * barW + barW * 0.5f
+                        drawLine(accent.copy(alpha = 0.9f), Offset(x, centerY - h * 0.5f), Offset(x, centerY + h * 0.5f), strokeWidth = strokeW, cap = StrokeCap.Round)
+                    }
+                }
+            }
+
+            if (clip.kind == MediaKind.AUDIO) {
+                val cfg = clip.audioConfig
+                if (cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val durMs = clip.timelineDurationMs.coerceAtLeast(1L)
+                        if (cfg.fadeInMs > 0L) {
+                            val fadeW = (size.width * (cfg.fadeInMs.toFloat() / durMs)).coerceIn(4f, size.width)
+                            val linePath = Path().apply {
+                                for (s in 0..14) {
+                                    val f = s / 14f
+                                    val gx = fadeW * f
+                                    val gy = size.height * (1f - cfg.fadeCurve.evaluate(f))
+                                    if (s == 0) moveTo(gx, gy) else lineTo(gx, gy)
+                                }
+                            }
+                            drawPath(linePath, Color.White.copy(alpha = 0.88f), style = Stroke(width = 1.8.dp.toPx()))
+                        }
+                        if (cfg.fadeOutMs > 0L) {
+                            val fadeW = (size.width * (cfg.fadeOutMs.toFloat() / durMs)).coerceIn(4f, size.width)
+                            val startX = size.width - fadeW
+                            val linePath = Path().apply {
+                                for (s in 0..14) {
+                                    val f = s / 14f
+                                    val gx = startX + fadeW * f
+                                    val gy = size.height * (1f - cfg.fadeCurve.evaluate(1f - f))
+                                    if (s == 0) moveTo(gx, gy) else lineTo(gx, gy)
+                                }
+                            }
+                            drawPath(linePath, Color.White.copy(alpha = 0.88f), style = Stroke(width = 1.8.dp.toPx()))
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Surface(shape = RoundedCornerShape(6.dp), color = Color.Black.copy(alpha = 0.58f)) {
+                    Text(
+                        text = if (clip.kind == MediaKind.TEXT) {
+                            clip.textConfig?.text?.replace('\n', ' ')?.ifBlank { clip.displayName } ?: clip.displayName
+                        } else {
+                            clip.displayName.substringBeforeLast('.')
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+                if (clip.speed != 1f) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primary) {
+                        Text(
+                            text = String.format(Locale.US, "%.2gx", clip.speed),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                val hasAi = clip.audioConfig.voiceEnhanceEnabled || clip.imageConfig.enhanceEnabled
+                if (hasAi) {
+                    val aiLabel = if (clip.kind == MediaKind.IMAGE && clip.imageConfig.enhanceEnabled) "${clip.imageConfig.scaleFactor.label} IA" else "IA"
+                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primary) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(10.dp))
+                            Text(aiLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showHandles) {
+            var leftRem by remember(clip.id) { mutableFloatStateOf(0f) }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(handleW + 1.5.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .pointerInput(clip.id, pps) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { leftRem = 0f },
+                            onDragEnd = { leftRem = 0f; controller.trimClipStart(latestClip.id, 0L, commitHistory = true) },
+                            onDragCancel = { leftRem = 0f; controller.trimClipStart(latestClip.id, 0L, commitHistory = true) }
+                        ) { change, drag ->
+                            change.consume()
+                            leftRem += drag
+                            val stepMs = ((leftRem / latestPps) * 1000f).toLong()
+                            if (stepMs != 0L) {
+                                leftRem -= (stepMs / 1000f) * latestPps
+                                controller.trimClipStart(latestClip.id, stepMs, commitHistory = false)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(modifier = Modifier.width(3.dp).height(18.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onPrimary))
+            }
+
+            var rightRem by remember(clip.id) { mutableFloatStateOf(0f) }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(handleW + 1.5.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .pointerInput(clip.id, pps) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { rightRem = 0f },
+                            onDragEnd = { rightRem = 0f; controller.trimClipEnd(latestClip.id, 0L, commitHistory = true) },
+                            onDragCancel = { rightRem = 0f; controller.trimClipEnd(latestClip.id, 0L, commitHistory = true) }
+                        ) { change, drag ->
+                            change.consume()
+                            rightRem += drag
+                            val stepMs = ((rightRem / latestPps) * 1000f).toLong()
+                            if (stepMs != 0L) {
+                                rightRem -= (stepMs / 1000f) * latestPps
+                                controller.trimClipEnd(latestClip.id, stepMs, commitHistory = false)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(modifier = Modifier.width(3.dp).height(18.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onPrimary))
+            }
+        }
+
+        if (clip.hasAnyKeyframes) {
+            val kfTimes = remember(clip.keyframes) { clip.allKeyframeTimestampsMs() }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val localPlayheadMs = playheadMsProvider() - clip.startPositionMs
+                val trackY = size.height - 12.dp.toPx()
+                val bodyW = (size.width - handleWPx * 2f).coerceAtLeast(1f)
+                fun xForMs(ms: Long): Float = handleWPx + ((ms / 1000f) * pps).coerceIn(0f, bodyW)
+
+                if (kfTimes.size >= 2) {
+                    val startX = xForMs(kfTimes.first())
+                    val endX = xForMs(kfTimes.last())
+                    drawLine(Color(0xFF0A0D12).copy(alpha = 0.65f), Offset(startX, trackY), Offset(endX, trackY), 4.dp.toPx(), StrokeCap.Round)
+                    drawLine(Color(0xFF00E5FF).copy(alpha = 0.90f), Offset(startX, trackY), Offset(endX, trackY), 1.8.dp.toPx(), StrokeCap.Round)
+                }
+
+                kfTimes.forEach { kfMs ->
+                    val kx = xForMs(kfMs)
+                    val isUnder = abs(localPlayheadMs - kfMs) <= 55L
+                    val r = if (isUnder) 5.5.dp.toPx() else 4.5.dp.toPx()
+                    if (isUnder) {
+                        drawCircle(Color(0xFF00E5FF).copy(alpha = 0.34f), 9.5.dp.toPx(), Offset(kx, trackY))
+                    }
+                    val diamond = Path().apply {
+                        moveTo(kx, trackY - r)
+                        lineTo(kx + r, trackY)
+                        lineTo(kx, trackY + r)
+                        lineTo(kx - r, trackY)
+                        close()
+                    }
+                    drawPath(diamond, Color(0xFF0B0E14), style = Stroke(width = 2.2.dp.toPx()))
+                    drawPath(diamond, if (isUnder) Color(0xFF00E5FF) else Color(0xFFF5F8FF))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopSplitScissorOverlay(
+    event: DesktopSplitEffectEvent,
+    centerX: Float,
+    trackTopY: Float,
+    trackHeightPx: Float,
+    accentColor: Color,
+    sparkColor: Color,
+    onFinished: () -> Unit
+) {
+    val prefs = LocalDesktopPreferences.current
+    val progress = remember(event.id) { Animatable(0f) }
+
+    LaunchedEffect(event.id) {
+        val durationMs = when (prefs.motionPreference) {
+            MotionPreference.EXPRESSIVE -> 560
+            MotionPreference.STANDARD -> 420
+            MotionPreference.REDUCED -> 180
+        }
+        progress.animateTo(1f, tween(durationMillis = durationMs, easing = FastOutSlowInEasing))
+        onFinished()
+    }
+
+    val p = progress.value
+    val reduced = prefs.motionPreference == MotionPreference.REDUCED
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val topY = trackTopY
+        val bottomY = trackTopY + trackHeightPx
+        val midY = (topY + bottomY) * 0.5f
+
+        val sliceProgress = ((p - 0.10f) / 0.50f).coerceIn(0f, 1f)
+        val seamAlpha = if (p < 0.62f) (p / 0.14f).coerceIn(0f, 1f) else (1f - (p - 0.62f) / 0.38f).coerceIn(0f, 1f)
+        val cutEndY = topY + trackHeightPx * sliceProgress
+
+        if (seamAlpha > 0.01f && sliceProgress > 0.01f) {
+            drawLine(Color.Black.copy(alpha = seamAlpha * 0.45f), Offset(centerX, topY - 2.dp.toPx()), Offset(centerX, cutEndY + 2.dp.toPx()), 9.dp.toPx(), StrokeCap.Round)
+            drawLine(accentColor.copy(alpha = seamAlpha * 0.65f), Offset(centerX, topY - 2.dp.toPx()), Offset(centerX, cutEndY + 2.dp.toPx()), (6.dp.toPx() * seamAlpha) + 2.dp.toPx(), StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = seamAlpha), Offset(centerX, topY), Offset(centerX, cutEndY), 2.4.dp.toPx(), StrokeCap.Round)
+        }
+
+        if (reduced) return@Canvas
+
+        val scissorAlpha = when {
+            p < 0.15f -> p / 0.15f
+            p < 0.72f -> 1f
+            else -> (1f - (p - 0.72f) / 0.28f).coerceIn(0f, 1f)
+        }
+        val popScale = when {
+            p < 0.16f -> 0.55f + 0.55f * (p / 0.16f)
+            p < 0.26f -> 1.10f - 0.10f * ((p - 0.16f) / 0.10f)
+            else -> 1f
+        }
+        val travel = ((p - 0.10f) / 0.56f).coerceIn(0f, 1f)
+        val pivotY = (topY - 14.dp.toPx()) + (trackHeightPx + 14.dp.toPx()) * travel
+
+        val snipPhase = ((p - 0.14f) / 0.42f).coerceIn(0f, 1f)
+        val openAngleDeg = if (p < 0.58f) {
+            40f * (1f - snipPhase * snipPhase)
+        } else {
+            val rebound = ((p - 0.58f) / 0.42f).coerceIn(0f, 1f)
+            14f * rebound
+        }
+
+        if (scissorAlpha > 0.01f) {
+            val bladeLen = 24.dp.toPx() * popScale
+            val bladeWidth = 4.2.dp.toPx() * popScale
+            val handleLen = 13.dp.toPx() * popScale
+            val ringRadius = 5.4.dp.toPx() * popScale
+            val shadowColor = Color.Black.copy(alpha = scissorAlpha * 0.55f)
+            val bladeFill = Color.White.copy(alpha = scissorAlpha)
+            val accentStroke = accentColor.copy(alpha = scissorAlpha)
+
+            drawCircle(Color.Black.copy(alpha = scissorAlpha * 0.32f), 22.dp.toPx() * popScale, Offset(centerX, pivotY))
+
+            for (side in listOf(-1f, 1f)) {
+                rotate(degrees = side * openAngleDeg, pivot = Offset(centerX, pivotY)) {
+                    val bladePath = Path().apply {
+                        moveTo(centerX, pivotY - 2.dp.toPx())
+                        lineTo(centerX + side * bladeWidth, pivotY + bladeLen * 0.48f)
+                        lineTo(centerX, pivotY + bladeLen)
+                        lineTo(centerX - side * (bladeWidth * 0.35f), pivotY + bladeLen * 0.28f)
+                        close()
+                    }
+                    drawPath(bladePath, shadowColor, style = Stroke(width = 2.6.dp.toPx()))
+                    drawPath(bladePath, bladeFill)
+
+                    drawLine(shadowColor, Offset(centerX, pivotY), Offset(centerX - side * 3.5.dp.toPx(), pivotY - handleLen), 4.5.dp.toPx(), StrokeCap.Round)
+                    drawLine(bladeFill, Offset(centerX, pivotY), Offset(centerX - side * 3.5.dp.toPx(), pivotY - handleLen), 2.8.dp.toPx(), StrokeCap.Round)
+
+                    val ringCenter = Offset(centerX - side * (6.5.dp.toPx() * popScale), pivotY - handleLen - (4.5.dp.toPx() * popScale))
+                    drawCircle(shadowColor, ringRadius, ringCenter, style = Stroke(width = 4.6.dp.toPx()))
+                    drawCircle(accentStroke, ringRadius, ringCenter, style = Stroke(width = 2.8.dp.toPx()))
+                }
+            }
+
+            drawCircle(shadowColor, 4.4.dp.toPx() * popScale, Offset(centerX, pivotY))
+            drawCircle(accentStroke, 3.2.dp.toPx() * popScale, Offset(centerX, pivotY))
+            drawCircle(bladeFill, 1.4.dp.toPx() * popScale, Offset(centerX, pivotY))
+        }
+
+        if (p in 0.36f..0.96f) {
+            val burstT = ((p - 0.36f) / 0.60f).coerceIn(0f, 1f)
+            val sparkAlpha = (1f - burstT) * (1f - burstT)
+            val angles = floatArrayOf(-155f, -120f, -60f, -25f, 25f, 155f)
+            for (i in angles.indices) {
+                val rad = Math.toRadians(angles[i].toDouble())
+                val innerR = 8.dp.toPx() + 26.dp.toPx() * burstT
+                val outerR = innerR + 10.dp.toPx() * (1f - burstT * 0.6f)
+                val sx = centerX + cos(rad).toFloat() * innerR
+                val sy = midY + sin(rad).toFloat() * innerR
+                val ex = centerX + cos(rad).toFloat() * outerR
+                val ey = midY + sin(rad).toFloat() * outerR
+                drawLine(
+                    color = (if (i % 2 == 0) accentColor else sparkColor).copy(alpha = sparkAlpha),
+                    start = Offset(sx, sy),
+                    end = Offset(ex, ey),
+                    strokeWidth = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopDeleteDissolveOverlay(
+    event: DesktopDeleteEffectEvent,
+    clipLeftX: Float,
+    clipWidthPx: Float,
+    trackTopY: Float,
+    trackHeightPx: Float,
+    errorColor: Color,
+    onFinished: () -> Unit
+) {
+    val prefs = LocalDesktopPreferences.current
+    val progress = remember(event.id) { Animatable(0f) }
+    val trackAccent = Color(event.accentColorArgb)
+
+    LaunchedEffect(event.id) {
+        val durationMs = when (prefs.motionPreference) {
+            MotionPreference.EXPRESSIVE -> 420
+            MotionPreference.STANDARD -> 300
+            MotionPreference.REDUCED -> 150
+        }
+        progress.animateTo(1f, tween(durationMillis = durationMs, easing = FastOutSlowInEasing))
+        onFinished()
+    }
+
+    val p = progress.value
+    val reduced = prefs.motionPreference == MotionPreference.REDUCED
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val visibleLeft = clipLeftX.coerceIn(-40f, size.width + 40f)
+        val visibleRight = (clipLeftX + clipWidthPx).coerceIn(-40f, size.width + 40f)
+        val visibleW = (visibleRight - visibleLeft).coerceAtLeast(1f)
+        val cx = visibleLeft + visibleW * 0.5f
+        val cy = trackTopY + trackHeightPx * 0.5f
+
+        val shrink = 1f - 0.45f * p
+        val boxAlpha = (1f - p * 1.25f).coerceIn(0f, 1f)
+        if (boxAlpha > 0.01f) {
+            val drawW = visibleW * shrink
+            val drawH = trackHeightPx * shrink
+            val topLeft = Offset(cx - drawW * 0.5f, cy - drawH * 0.5f)
+            val corner = CornerRadius(14.dp.toPx() * shrink, 14.dp.toPx() * shrink)
+            drawRoundRect(errorColor.copy(alpha = boxAlpha * 0.34f), topLeft, Size(drawW, drawH), corner)
+            drawRoundRect(errorColor.copy(alpha = boxAlpha * 0.85f), topLeft, Size(drawW, drawH), corner, style = Stroke(width = 2.2.dp.toPx()))
+        }
+
+        if (reduced) return@Canvas
+
+        val particleCount = 14
+        val fade = (1f - p) * (1f - p * 0.6f)
+        for (i in 0 until particleCount) {
+            val frac = (i + 0.5f) / particleCount
+            val seedX = visibleLeft + visibleW * frac
+            val seedY = trackTopY + trackHeightPx * (0.22f + ((i * 37) % 10) * 0.06f)
+            val driftX = ((i % 5) - 2) * 14.dp.toPx() * p
+            val driftY = -(12.dp.toPx() + ((i * 19) % 24).dp.toPx()) * p
+            val radius = (3.4.dp.toPx() + (i % 3) * 1.1.dp.toPx()) * (1f - p * 0.7f)
+            val col = if (i % 2 == 0) errorColor else trackAccent
+            drawCircle(col.copy(alpha = (fade * 0.9f).coerceIn(0f, 1f)), radius.coerceAtLeast(0.5f), Offset(seedX + driftX, seedY + driftY))
+        }
+    }
+}
+
+@Composable
+private fun DesktopAudioMorphOverlay(
+    event: DesktopAudioMorphEffectEvent,
+    clipLeftX: Float,
+    clipWidthPx: Float,
+    trackTopY: Float,
+    trackHeightPx: Float,
+    onFinished: () -> Unit
+) {
+    val prefs = LocalDesktopPreferences.current
+    val progress = remember(event.id) { Animatable(0f) }
+    val fromColor = Color(event.fromColorArgb)
+    val toColor = Color(event.toColorArgb)
+
+    LaunchedEffect(event.id) {
+        val durationMs = when (prefs.motionPreference) {
+            MotionPreference.EXPRESSIVE -> 640
+            MotionPreference.STANDARD -> 460
+            MotionPreference.REDUCED -> 180
+        }
+        progress.animateTo(1f, tween(durationMillis = durationMs, easing = FastOutSlowInEasing))
+        onFinished()
+    }
+
+    val p = progress.value
+    val reduced = prefs.motionPreference == MotionPreference.REDUCED
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val visibleLeft = clipLeftX.coerceIn(-20f, size.width + 20f)
+        val visibleRight = (clipLeftX + clipWidthPx).coerceIn(-20f, size.width + 20f)
+        val visibleW = (visibleRight - visibleLeft).coerceAtLeast(1f)
+        val cy = trackTopY + trackHeightPx * 0.5f
+
+        val envelopeAlpha = when {
+            p < 0.14f -> p / 0.14f
+            p < 0.72f -> 1f
+            else -> (1f - (p - 0.72f) / 0.28f).coerceIn(0f, 1f)
+        }
+        val blendColor = lerp(fromColor, toColor, (p * 1.35f).coerceIn(0f, 1f))
+
+        if (envelopeAlpha > 0.01f) {
+            val cr = CornerRadius(14.dp.toPx(), 14.dp.toPx())
+            drawRoundRect(blendColor.copy(alpha = envelopeAlpha * 0.34f), Offset(visibleLeft, trackTopY), Size(visibleW, trackHeightPx), cr)
+            drawRoundRect(blendColor.copy(alpha = envelopeAlpha * 0.92f), Offset(visibleLeft, trackTopY), Size(visibleW, trackHeightPx), cr, style = Stroke(width = 2.4.dp.toPx()))
+        }
+
+        if (reduced) return@Canvas
+
+        val sweepFraction = (p / 0.76f).coerceIn(0f, 1f)
+        val sweepX = visibleLeft + visibleW * sweepFraction
+        val sweepAlpha = if (p < 0.74f) 1f else (1f - (p - 0.74f) / 0.26f).coerceIn(0f, 1f)
+
+        val barCount = (visibleW / 7.dp.toPx()).toInt().coerceIn(10, 48)
+        val barSpacing = visibleW / barCount
+        for (i in 0 until barCount) {
+            val bx = visibleLeft + barSpacing * (i + 0.5f)
+            val barPosFrac = i.toFloat() / barCount
+            val localP = ((sweepFraction - barPosFrac * 0.75f) / 0.32f).coerceIn(0f, 1f)
+            if (localP <= 0.01f) continue
+            val overshoot = if (localP < 0.65f) (localP / 0.65f) * 1.24f else 1.24f - 0.24f * ((localP - 0.65f) / 0.35f)
+            val waveShape = 0.25f + 0.62f * abs(sin((i * 0.68f + p * 5.2f).toDouble())).toFloat()
+            val barH = trackHeightPx * 0.76f * waveShape * overshoot
+            val barCol = lerp(fromColor, toColor, localP)
+            drawLine(barCol.copy(alpha = envelopeAlpha * 0.95f), Offset(bx, cy - barH * 0.5f), Offset(bx, cy + barH * 0.5f), (barSpacing * 0.48f).coerceIn(2.dp.toPx(), 4.dp.toPx()), StrokeCap.Round)
+        }
+
+        if (sweepAlpha > 0.01f && p < 0.85f) {
+            drawLine(toColor.copy(alpha = sweepAlpha * 0.45f), Offset(sweepX, trackTopY - 2.dp.toPx()), Offset(sweepX, trackTopY + trackHeightPx + 2.dp.toPx()), 10.dp.toPx(), StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = sweepAlpha), Offset(sweepX, trackTopY + 2.dp.toPx()), Offset(sweepX, trackTopY + trackHeightPx - 2.dp.toPx()), 2.6.dp.toPx(), StrokeCap.Round)
         }
     }
 }
@@ -429,6 +1154,7 @@ private fun TimeRulerBar(
 private fun TrackHeaderCell(
     track: Track,
     height: Dp,
+    isDropHighlighted: Boolean,
     onToggleMute: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleLock: () -> Unit
@@ -441,356 +1167,72 @@ private fun TrackHeaderCell(
         TrackType.AUDIO -> Icons.Rounded.MusicNote
         TrackType.ADJUSTMENT -> Icons.Rounded.AutoFixHigh
     }
+    val bg by animateColorAsState(
+        targetValue = if (isDropHighlighted) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainer,
+        animationSpec = DesktopMotion.effectsSpring(LocalDesktopPreferences.current.motionPreference)
+    )
 
-    Column(modifier = Modifier.fillMaxWidth().height(height)) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(accent.copy(alpha = 0.22f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(trackIcon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${track.clips.size} clipe(s)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                IconButton(onClick = onToggleMute, modifier = Modifier.size(22.dp)) {
-                    Icon(
-                        if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Silenciar",
-                        tint = if (track.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                if (track.type != TrackType.AUDIO) {
-                    IconButton(onClick = onToggleVisibility, modifier = Modifier.size(22.dp)) {
-                        Icon(
-                            if (track.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                            contentDescription = "Visibilidade",
-                            tint = if (!track.isVisible) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-                IconButton(onClick = onToggleLock, modifier = Modifier.size(22.dp)) {
-                    Icon(
-                        if (track.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = "Travar",
-                        tint = if (track.isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-        )
-    }
-}
-
-@Composable
-private fun TrackLaneRow(
-    track: Track,
-    state: DesktopStudioState,
-    controller: DesktopStudioController,
-    pps: Float,
-    height: Dp,
-    splitEffect: DesktopSplitEffectEvent?,
-    splitProgress: Float,
-    deleteEffect: DesktopDeleteEffectEvent?,
-    deleteProgress: Float
-) {
-    val laneBg = MaterialTheme.colorScheme.surfaceContainerLowest
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-    val density = LocalDensity.current
-    val accent = Color(track.accentColorArgb)
-
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .background(laneBg)
-            .padding(vertical = 4.dp)
+            .background(bg)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawLine(borderColor, Offset(0f, size.height), Offset(size.width, size.height), 1f)
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(accent.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(trackIcon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
         }
-
-        track.clips.forEach { clip ->
-            val selected = clip.id == state.selectedClipId
-            val xPx = ((clip.startPositionMs / 1000f) * pps).roundToInt()
-            val wDp = with(density) { ((clip.timelineDurationMs / 1000f) * pps).coerceAtLeast(28f).toDp() }
-
-            TimelineClipBlock(
-                clip = clip,
-                trackId = track.id,
-                selected = selected,
-                accent = accent,
-                widthDp = wDp,
-                xOffsetPx = xPx,
-                pps = pps,
-                thumbnails = state.clipThumbnails[clip.id].orEmpty(),
-                waveform = state.clipWaveforms[clip.id],
-                controller = controller
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.name,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${track.clips.size} clipe(s)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
-
-        if (deleteEffect != null && deleteProgress < 1f) {
-            val ghostX = ((deleteEffect.startPositionMs / 1000f) * pps).roundToInt()
-            val ghostW = with(density) { ((deleteEffect.durationMs / 1000f) * pps).coerceAtLeast(28f).toDp() }
-            val alpha = (1f - deleteProgress).coerceIn(0f, 1f)
-            val scale = 1f - deleteProgress * 0.22f
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.error.copy(alpha = 0.35f * alpha),
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error.copy(alpha = alpha)),
-                modifier = Modifier
-                    .offset { IntOffset(ghostX, 0) }
-                    .width(ghostW)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        this.alpha = alpha
-                    }
-            ) {}
-        }
-
-        if (splitEffect != null && splitProgress < 1f) {
-            val cutX = (splitEffect.splitPositionMs / 1000f) * pps
-            val flashAlpha = (1f - splitProgress).coerceIn(0f, 1f)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val glowW = 24f * (1f - splitProgress * 0.5f)
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = flashAlpha * 0.9f), Color.Transparent),
-                        startX = cutX - glowW,
-                        endX = cutX + glowW
-                    ),
-                    topLeft = Offset(cutX - glowW, 0f),
-                    size = androidx.compose.ui.geometry.Size(glowW * 2f, size.height)
+        Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+            IconButton(onClick = onToggleMute, modifier = Modifier.size(22.dp)) {
+                Icon(
+                    if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = "Silenciar",
+                    tint = if (track.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
                 )
-                drawLine(Color(0xFF00E5FF).copy(alpha = flashAlpha), Offset(cutX, 0f), Offset(cutX, size.height), strokeWidth = 3f)
             }
-        }
-    }
-}
-
-@Composable
-private fun TimelineClipBlock(
-    clip: Clip,
-    trackId: String,
-    selected: Boolean,
-    accent: Color,
-    widthDp: Dp,
-    xOffsetPx: Int,
-    pps: Float,
-    thumbnails: List<ImageBitmap>,
-    waveform: FloatArray?,
-    controller: DesktopStudioController
-) {
-    val prefs = LocalDesktopPreferences.current
-    var dragAccumPx by remember(clip.id) { mutableStateOf(0f) }
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-
-    val borderCol by animateColorAsState(
-        targetValue = when {
-            selected -> Color.White
-            hovered -> accent.copy(alpha = 0.95f)
-            else -> accent.copy(alpha = 0.55f)
-        },
-        animationSpec = DesktopMotion.effectsSpring(prefs.motionPreference)
-    )
-    val borderW by animateDpAsState(
-        targetValue = if (selected) 2.dp else if (hovered) 1.5.dp else 1.dp,
-        animationSpec = DesktopMotion.spatialSpring(prefs.motionPreference)
-    )
-
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = accent.copy(alpha = if (selected) 0.44f else if (hovered) 0.34f else 0.24f),
-        border = BorderStroke(borderW, borderCol),
-        modifier = Modifier
-            .offset { IntOffset(xOffsetPx, 0) }
-            .width(widthDp)
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(10.dp))
-            .hoverable(interaction)
-            .clickable(interactionSource = interaction, indication = null) { controller.selectClip(clip.id) }
-            .pointerInput(clip.id, pps) {
-                detectDragGestures(
-                    onDragStart = {
-                        dragAccumPx = 0f
-                        controller.selectClip(clip.id)
-                    },
-                    onDragEnd = {
-                        val deltaMs = ((dragAccumPx / pps) * 1000f).toLong()
-                        if (deltaMs != 0L) {
-                            controller.moveClip(clip.id, trackId, (clip.startPositionMs + deltaMs).coerceAtLeast(0L), commitHistory = true)
-                        }
-                        controller.clearSnapGuide()
-                        dragAccumPx = 0f
-                    },
-                    onDragCancel = {
-                        controller.clearSnapGuide()
-                        dragAccumPx = 0f
-                    }
-                ) { change, dragAmount ->
-                    change.consume()
-                    dragAccumPx += dragAmount.x
-                    val deltaMs = ((dragAccumPx / pps) * 1000f).toLong()
-                    if (abs(deltaMs) >= 15L) {
-                        controller.moveClip(clip.id, trackId, (clip.startPositionMs + deltaMs).coerceAtLeast(0L), commitHistory = false)
-                        dragAccumPx = 0f
-                    }
+            if (track.type != TrackType.AUDIO) {
+                IconButton(onClick = onToggleVisibility, modifier = Modifier.size(22.dp)) {
+                    Icon(
+                        if (track.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = "Visibilidade",
+                        tint = if (!track.isVisible) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
                 }
             }
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (thumbnails.isNotEmpty() && (clip.kind == MediaKind.VIDEO || clip.kind == MediaKind.IMAGE)) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    thumbnails.forEach { bmp ->
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.58f,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
-                    }
-                }
-            }
-
-            if (waveform != null && waveform.isNotEmpty() && (clip.kind == MediaKind.AUDIO || clip.kind == MediaKind.VIDEO)) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val step = size.width / waveform.size.coerceAtLeast(1)
-                    val baseY = size.height * 0.84f
-                    val maxH = size.height * (if (clip.kind == MediaKind.AUDIO) 0.62f else 0.34f)
-                    val barColor = Color.White.copy(alpha = if (clip.isMuted) 0.2f else 0.7f)
-                    waveform.forEachIndexed { idx, peak ->
-                        val h = peak.coerceIn(0.05f, 1f) * maxH
-                        val x = idx * step
-                        drawLine(barColor, Offset(x, baseY - h), Offset(x, baseY), strokeWidth = (step * 0.65f).coerceIn(1.2f, 3f))
-                    }
-                }
-            }
-
-            val kfs = clip.allKeyframeTimestampsMs()
-            if (kfs.isNotEmpty()) {
-                val clipDur = clip.timelineDurationMs.coerceAtLeast(1L)
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    kfs.forEach { kfMs ->
-                        val x = (kfMs.toFloat() / clipDur.toFloat()).coerceIn(0f, 1f) * size.width
-                        val y = size.height * 0.5f
-                        val r = 4.5f
-                        val diamond = Path().apply {
-                            moveTo(x, y - r)
-                            lineTo(x + r, y)
-                            lineTo(x, y + r)
-                            lineTo(x - r, y)
-                            close()
-                        }
-                        drawPath(diamond, Color(0xFFFFD600))
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 8.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = clip.displayName,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (clip.audioConfig.voiceEnhanceEnabled && !clip.audioConfig.voiceEnhanceBypassCompare) {
-                    ClipBadge("Voz IA", Color(0xFF00E5FF))
-                }
-                if (clip.imageConfig.enhanceEnabled && !clip.imageConfig.bypassCompare) {
-                    ClipBadge("${clip.imageConfig.scaleFactor.label} IA", Color(0xFF69F0AE))
-                }
-            }
-
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .width(8.dp)
-                        .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.88f))
-                        .pointerInput(clip.id, pps) {
-                            detectDragGestures(onDragEnd = { controller.trimClipStart(clip.id, 0L, commitHistory = true) }) { change, drag ->
-                                change.consume()
-                                val deltaMs = ((drag.x / pps) * 1000f).toLong()
-                                if (deltaMs != 0L) controller.trimClipStart(clip.id, deltaMs, commitHistory = false)
-                            }
-                        }
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(8.dp)
-                        .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.88f))
-                        .pointerInput(clip.id, pps) {
-                            detectDragGestures(onDragEnd = { controller.trimClipEnd(clip.id, 0L, commitHistory = true) }) { change, drag ->
-                                change.consume()
-                                val deltaMs = ((drag.x / pps) * 1000f).toLong()
-                                if (deltaMs != 0L) controller.trimClipEnd(clip.id, deltaMs, commitHistory = false)
-                            }
-                        }
+            IconButton(onClick = onToggleLock, modifier = Modifier.size(22.dp)) {
+                Icon(
+                    if (track.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    contentDescription = "Travar",
+                    tint = if (track.isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun ClipBadge(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.92f)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.Black,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-        )
     }
 }
 
@@ -807,12 +1249,7 @@ private fun TimelineToolPill(
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = when {
-            !enabled -> 1f
-            pressed -> 0.92f
-            hovered -> 1.04f
-            else -> 1f
-        },
+        targetValue = if (pressed && enabled) 0.94f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val effTint = if (enabled) tint else tint.copy(alpha = 0.35f)

@@ -78,17 +78,26 @@ enum class DesktopInspectorTab(val label: String) {
 }
 
 data class DesktopSplitEffectEvent(
-    val nonce: Long,
+    val id: Long,
     val trackId: String,
     val splitPositionMs: Long
 )
 
 data class DesktopDeleteEffectEvent(
-    val nonce: Long,
+    val id: Long,
     val trackId: String,
     val startPositionMs: Long,
     val durationMs: Long,
-    val displayName: String
+    val accentColorArgb: Long
+)
+
+data class DesktopAudioMorphEffectEvent(
+    val id: Long,
+    val trackId: String,
+    val startPositionMs: Long,
+    val durationMs: Long,
+    val fromColorArgb: Long,
+    val toColorArgb: Long
 )
 
 data class DesktopStudioState(
@@ -110,6 +119,7 @@ data class DesktopStudioState(
     val snapGuideMs: Long? = null,
     val splitEffect: DesktopSplitEffectEvent? = null,
     val deleteEffect: DesktopDeleteEffectEvent? = null,
+    val audioMorphEffect: DesktopAudioMorphEffectEvent? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val activeVisualFrames: Map<String, ImageBitmap> = emptyMap(),
@@ -211,6 +221,10 @@ class DesktopStudioController {
         _state.update { it.copy(deleteEffect = null) }
     }
 
+    fun clearAudioMorphEffect() {
+        _state.update { it.copy(audioMorphEffect = null) }
+    }
+
     fun createAndOpenProject(
         name: String,
         aspectRatio: AspectRatio,
@@ -241,6 +255,46 @@ class DesktopStudioController {
         }
         rebuildProjectAssets(project)
         refreshPreviewFrames(0L, streaming = false)
+        healStaleVideoClips(project)
+    }
+
+    private fun healStaleVideoClips(project: CalyProject) {
+        scope.launch {
+            val staleClips = project.tracks.asSequence()
+                .flatMap { it.clips.asSequence() }
+                .filter { it.kind == MediaKind.VIDEO && it.sourceDurationMs == 4_000L && it.mediaUri.isNotBlank() }
+                .toList()
+            if (staleClips.isEmpty()) return@launch
+            for (clip in staleClips) {
+                val file = DesktopMediaProbe.resolveLocalFile(clip.mediaUri)
+                if (!file.exists()) continue
+                val probed = DesktopMediaProbe.probe(file, MediaKind.VIDEO)
+                if (probed.durationMs != clip.sourceDurationMs || probed.width != clip.width || probed.height != clip.height) {
+                    mutateProject(recordHistory = false) { p ->
+                        TimelineEngine.updateClip(p, clip.id) { c ->
+                            c.copy(
+                                sourceDurationMs = probed.durationMs,
+                                trimEndMs = if (c.trimEndMs == 4_000L) probed.durationMs else c.trimEndMs.coerceAtMost(probed.durationMs),
+                                width = probed.width,
+                                height = probed.height
+                            )
+                        }
+                    }
+                    _state.update { st ->
+                        val updatedBin = st.mediaBin.map { m -> if (m.path == probed.path) probed else m }
+                        st.copy(mediaBin = updatedBin)
+                    }
+                    val strip = DesktopMediaProbe.extractThumbnailStrip(probed.path, 0L, probed.durationMs, 1)
+                    strip.firstOrNull()?.let { bmp ->
+                        _state.update { st -> st.copy(mediaBinThumbnails = st.mediaBinThumbnails + (probed.path to bmp)) }
+                    }
+                    TimelineEngine.findClip(_state.value.activeProject ?: return@launch, clip.id)?.let { updated ->
+                        loadAssetsForClip(updated)
+                    }
+                    refreshPreviewFrames(_state.value.playheadMs, streaming = false)
+                }
+            }
+        }
     }
 
     fun closeProjectToHome() {
@@ -464,7 +518,7 @@ class DesktopStudioController {
             _state.update {
                 it.copy(
                     splitEffect = DesktopSplitEffectEvent(
-                        nonce = System.nanoTime(),
+                        id = System.nanoTime(),
                         trackId = track.id,
                         splitPositionMs = pos
                     )
@@ -490,11 +544,11 @@ class DesktopStudioController {
                 selectedClipId = null,
                 deleteEffect = if (track != null && clip != null) {
                     DesktopDeleteEffectEvent(
-                        nonce = System.nanoTime(),
+                        id = System.nanoTime(),
                         trackId = track.id,
                         startPositionMs = clip.startPositionMs,
                         durationMs = clip.timelineDurationMs,
-                        displayName = clip.displayName
+                        accentColorArgb = track.accentColorArgb
                     )
                 } else null
             )
@@ -508,22 +562,46 @@ class DesktopStudioController {
         val clip = TimelineEngine.findClip(project, clipId) ?: return
         if (clip.kind != MediaKind.VIDEO) return
         val audioTrackId = project.tracks.firstOrNull { it.type == TrackType.AUDIO && !it.isLocked }?.id ?: return
+        convertVideoClipToAudio(clipId, audioTrackId, clip.startPositionMs, keepOriginalVideoMuted = true)
+    }
+
+    fun convertVideoClipToAudio(
+        clipId: String,
+        targetAudioTrackId: String,
+        desiredStartMs: Long,
+        keepOriginalVideoMuted: Boolean = true
+    ) {
+        val project = _state.value.activeProject ?: return
+        val sourceTrack = project.tracks.firstOrNull { t -> t.clips.any { it.id == clipId } } ?: return
+        val targetTrack = project.tracks.firstOrNull { it.id == targetAudioTrackId } ?: return
         var extracted: Clip? = null
         mutateProject { p ->
             val (next, audioClip) = TimelineEngine.convertVideoToAudio(
                 project = p,
                 clipId = clipId,
-                targetAudioTrackId = audioTrackId,
-                desiredStartMs = clip.startPositionMs,
-                keepOriginalVideoMuted = true
+                targetAudioTrackId = targetAudioTrackId,
+                desiredStartMs = desiredStartMs,
+                keepOriginalVideoMuted = keepOriginalVideoMuted
             )
             extracted = audioClip
             next
         }
-        extracted?.let {
-            selectClip(it.id)
-            loadAssetsForClip(it)
-            showToast("Áudio extraído para a faixa de Áudio")
+        extracted?.let { audioClip ->
+            selectClip(audioClip.id)
+            loadAssetsForClip(audioClip)
+            _state.update {
+                it.copy(
+                    audioMorphEffect = DesktopAudioMorphEffectEvent(
+                        id = System.nanoTime(),
+                        trackId = targetTrack.id,
+                        startPositionMs = audioClip.startPositionMs,
+                        durationMs = audioClip.timelineDurationMs,
+                        fromColorArgb = sourceTrack.accentColorArgb,
+                        toColorArgb = targetTrack.accentColorArgb
+                    )
+                )
+            }
+            showToast("Áudio extraído para ${targetTrack.name}")
         }
     }
 
