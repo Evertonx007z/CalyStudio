@@ -267,16 +267,27 @@ class DesktopVideoEngine {
                 val mixL = FloatArray(chunkFrames)
                 val mixR = FloatArray(chunkFrames)
                 val outBytes = ByteArray(chunkFrames * 4)
+                val eqChains = HashMap<String, DesktopAudioDsp.ClipEqChain>()
+                var cursorFrame = (playheadMsProvider().coerceAtLeast(0L) * sampleRate.toLong()) / 1000L
 
                 while (audioPlaying) {
                     val project = projectProvider()
-                    val startMs = playheadMsProvider()
+                    val playheadMs = playheadMsProvider()
                     val totalMs = project.totalDurationMs
-                    if (totalMs <= 0L || startMs >= totalMs) {
+                    if (totalMs <= 0L || playheadMs >= totalMs) {
                         Thread.sleep(25)
                         continue
                     }
 
+                    val expectedFrame = (playheadMs.coerceAtLeast(0L) * sampleRate.toLong()) / 1000L
+                    val driftFrames = kotlin.math.abs(cursorFrame - expectedFrame)
+                    if (driftFrames > sampleRate / 5) {
+                        cursorFrame = expectedFrame
+                        eqChains.values.forEach { it.reset() }
+                    }
+
+                    val chunkStartMs = (cursorFrame * 1000L) / sampleRate
+                    val chunkEndMs = ((cursorFrame + chunkFrames) * 1000L) / sampleRate
                     mixL.fill(0f)
                     mixR.fill(0f)
 
@@ -286,8 +297,7 @@ class DesktopVideoEngine {
                             if (track.type == TrackType.TEXT || track.type == TrackType.ADJUSTMENT) return@forEach
                             track.clips.forEach { clip ->
                                 if (clip.isMuted || (clip.kind != MediaKind.VIDEO && clip.kind != MediaKind.AUDIO)) return@forEach
-                                val chunkEndMs = startMs + (chunkFrames * 1000L / sampleRate)
-                                if (clip.startPositionMs < chunkEndMs && clip.endPositionMs > startMs) {
+                                if (clip.startPositionMs < chunkEndMs && clip.endPositionMs > chunkStartMs) {
                                     add(clip)
                                 }
                             }
@@ -297,29 +307,24 @@ class DesktopVideoEngine {
                     for (clip in activeAudioClips) {
                         val path = resolveEffectiveAudioPath(clip)
                         val pcm = getOrDecodeAudioPcm48kMono(path) ?: continue
-                        val pan = clip.audioConfig.pan.coerceIn(-1f, 1f)
-                        val gainL = if (pan > 0f) 1f - pan else 1f
-                        val gainR = if (pan < 0f) 1f + pan else 1f
-                        val durMs = clip.timelineDurationMs.coerceAtLeast(1L)
-
-                        for (f in 0 until chunkFrames) {
-                            val tMs = startMs + (f * 1000L / sampleRate)
-                            if (tMs < clip.startPositionMs || tMs >= clip.endPositionMs) continue
-                            val localMs = tMs - clip.startPositionMs
-                            val sourceSampleF = ((clip.trimStartMs + localMs * clip.speed) * sampleRate / 1000.0)
-                            val sIdx = sourceSampleF.toInt()
-                            if (sIdx < 0 || sIdx >= pcm.size) continue
-                            val env = clip.audioConfig.evaluateFadeEnvelope(localMs, durMs)
-                            val vol = clip.evaluateVolumeAt(localMs) * env
-                            val sample = (pcm[sIdx] / 32768f) * vol
-                            mixL[f] += sample * gainL
-                            mixR[f] += sample * gainR
-                        }
+                        val eq = eqChains.getOrPut(clip.id) { DesktopAudioDsp.ClipEqChain() }
+                        DesktopAudioDsp.mixClipRange(
+                            clip = clip,
+                            pcm = pcm,
+                            timelineStartFrame = cursorFrame,
+                            frameCount = chunkFrames,
+                            mixL = mixL,
+                            mixR = mixR,
+                            eqChain = eq,
+                            sampleRate = sampleRate
+                        )
                     }
 
                     for (f in 0 until chunkFrames) {
-                        val l = (mixL[f].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                        val r = (mixR[f].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                        val sl = DesktopAudioDsp.softLimit(mixL[f]).coerceIn(-1f, 1f)
+                        val sr = DesktopAudioDsp.softLimit(mixR[f]).coerceIn(-1f, 1f)
+                        val l = (sl * 32767f).toInt().toShort()
+                        val r = (sr * 32767f).toInt().toShort()
                         val off = f * 4
                         outBytes[off] = (l.toInt() and 0xFF).toByte()
                         outBytes[off + 1] = ((l.toInt() ushr 8) and 0xFF).toByte()
@@ -327,6 +332,7 @@ class DesktopVideoEngine {
                         outBytes[off + 3] = ((r.toInt() ushr 8) and 0xFF).toByte()
                     }
                     line.write(outBytes, 0, outBytes.size)
+                    cursorFrame += chunkFrames
                 }
             } catch (_: Throwable) {
             } finally {

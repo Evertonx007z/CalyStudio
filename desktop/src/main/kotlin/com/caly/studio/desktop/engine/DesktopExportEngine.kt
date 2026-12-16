@@ -14,14 +14,18 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.Color4f
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorFilter
 import org.jetbrains.skia.ColorMatrix
 import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.FilterTileMode
+import org.jetbrains.skia.Gradient
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
+import org.jetbrains.skia.Shader
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -81,6 +85,41 @@ object DesktopExportEngine {
             0f, 0f, 0f, 1f, 0f
         )
         return ColorFilter.makeMatrix(ColorMatrix(matrix))
+    }
+
+    fun drawClipVignette(canvas: Canvas, dst: Rect, vignette: Float, opacity: Float = 1f) {
+        val v = vignette.coerceIn(0f, 1f)
+        if (v <= 0.005f) return
+        val w = dst.width
+        val h = dst.height
+        if (w <= 1f || h <= 1f) return
+        val cx = (dst.left + dst.right) * 0.5f
+        val cy = (dst.top + dst.bottom) * 0.5f
+        val radius = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat() * 0.58f
+        val edgeAlpha = (v * 0.85f * opacity.coerceIn(0f, 1f)).coerceIn(0f, 0.92f)
+        val midAlpha = (edgeAlpha * 0.24f).coerceIn(0f, 0.5f)
+        val shader = Shader.makeRadialGradient(
+            x = cx,
+            y = cy,
+            radius = radius.coerceAtLeast(1f),
+            gradient = Gradient(
+                Gradient.Colors(
+                    colors = arrayOf(
+                        Color4f(0f, 0f, 0f, 0f),
+                        Color4f(0f, 0f, 0f, midAlpha),
+                        Color4f(0f, 0f, 0f, edgeAlpha)
+                    ),
+                    positions = floatArrayOf(0f, 0.52f, 1f),
+                    tileMode = FilterTileMode.CLAMP
+                )
+            )
+        )
+        val vigPaint = Paint().apply {
+            isAntiAlias = true
+            this.shader = shader
+        }
+        canvas.drawRect(dst, vigPaint)
+        vigPaint.close()
     }
 
     suspend fun exportProject(
@@ -276,6 +315,7 @@ object DesktopExportEngine {
                         }
                     }
 
+                val activeIdsThisFrame = HashSet<String>()
                 for (track in visualTracks) {
                     val clip = track.clips.firstOrNull { timeMs in it.startPositionMs until it.endPositionMs } ?: continue
                     val localMs = (timeMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
@@ -296,6 +336,7 @@ object DesktopExportEngine {
                         }
                         drawVisualLayer(canvas, img, clip, localMs, outW, outH, paint)
                     } else if (clip.kind == MediaKind.VIDEO) {
+                        activeIdsThisFrame.add(clip.id)
                         val sourceMs = (clip.trimStartMs + (localMs * clip.speed).toLong())
                             .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
                         val reader = activeReaders.getOrPut(clip.id) {
@@ -319,6 +360,12 @@ object DesktopExportEngine {
                             drawVisualLayer(canvas, img, clip, localMs, outW, outH, paint)
                             img.close()
                         }
+                    }
+                }
+                if (activeReaders.size > activeIdsThisFrame.size) {
+                    val toClose = activeReaders.keys.filter { it !in activeIdsThisFrame }
+                    toClose.forEach { cid ->
+                        activeReaders.remove(cid)?.close()
                     }
                 }
 
@@ -387,6 +434,7 @@ object DesktopExportEngine {
         paint.alpha = (transform.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
         paint.colorFilter = colorFilter
 
+        val dstRect = Rect.makeLTRB(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f)
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(transform.rotationDegrees)
@@ -394,9 +442,10 @@ object DesktopExportEngine {
         canvas.drawImageRect(
             image = img,
             src = Rect.makeWH(imgW, imgH),
-            dst = Rect.makeLTRB(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f),
+            dst = dstRect,
             paint = paint
         )
+        drawClipVignette(canvas, dstRect, grade.vignette, transform.opacity)
         canvas.restore()
         paint.colorFilter = null
         colorFilter?.close()
@@ -431,23 +480,17 @@ object DesktopExportEngine {
             val path = videoEngine.resolveEffectiveAudioPath(clip)
             val pcm = videoEngine.getOrDecodeAudioPcm48kMono(path) ?: continue
             anySamples = true
-            val startFrame = ((clip.startPositionMs / 1000.0) * sampleRate).toInt().coerceIn(0, totalFrames)
-            val endFrame = ((clip.endPositionMs / 1000.0) * sampleRate).toInt().coerceIn(startFrame, totalFrames)
-            val durMs = clip.timelineDurationMs.coerceAtLeast(1L)
-            val pan = clip.audioConfig.pan.coerceIn(-1f, 1f)
-            val gainL = if (pan > 0f) 1f - pan else 1f
-            val gainR = if (pan < 0f) 1f + pan else 1f
-
-            for (f in startFrame until endFrame) {
-                val localMs = ((f - startFrame) * 1000L) / sampleRate
-                val srcIdx = (((clip.trimStartMs + localMs * clip.speed) * sampleRate) / 1000.0).toInt()
-                if (srcIdx < 0 || srcIdx >= pcm.size) continue
-                val env = clip.audioConfig.evaluateFadeEnvelope(localMs, durMs)
-                val vol = clip.evaluateVolumeAt(localMs) * env
-                val s = (pcm[srcIdx] / 32768f) * vol
-                mixL[f] += s * gainL
-                mixR[f] += s * gainR
-            }
+            val eqChain = DesktopAudioDsp.ClipEqChain()
+            DesktopAudioDsp.mixClipRange(
+                clip = clip,
+                pcm = pcm,
+                timelineStartFrame = 0L,
+                frameCount = totalFrames,
+                mixL = mixL,
+                mixR = mixR,
+                eqChain = eqChain,
+                sampleRate = sampleRate
+            )
         }
 
         if (!anySamples) return false
@@ -473,8 +516,10 @@ object DesktopExportEngine {
             val buf = ByteArray(16 * 1024)
             var pos = 0
             for (i in 0 until totalFrames) {
-                val l = (mixL[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                val r = (mixR[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                val sl = DesktopAudioDsp.softLimit(mixL[i]).coerceIn(-1f, 1f)
+                val sr = DesktopAudioDsp.softLimit(mixR[i]).coerceIn(-1f, 1f)
+                val l = (sl * 32767f).toInt().toShort()
+                val r = (sr * 32767f).toInt().toShort()
                 buf[pos++] = (l.toInt() and 0xFF).toByte()
                 buf[pos++] = ((l.toInt() ushr 8) and 0xFF).toByte()
                 buf[pos++] = (r.toInt() and 0xFF).toByte()
