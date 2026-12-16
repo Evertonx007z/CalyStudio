@@ -388,17 +388,17 @@ internal fun VoiceAiInspectorBody(
                                         verticalArrangement = Arrangement.spacedBy(9.dp)
                                     ) {
                                         VoiceSectionHeader(
-                                            title = "MODELO DE IA",
-                                            badge = "ONNX Offline"
+                                            title = "MODO DE LIMPEZA",
+                                            badge = "Offline no aparelho"
                                         )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             VoiceModelBentoCard(
-                                                title = "GTCRN",
-                                                specTag = "16 kHz",
-                                                subtitle = "Leve - qualquer celular",
+                                                title = VoiceEnhanceModel.STUDIO_FAST.label,
+                                                specTag = "Leve",
+                                                subtitle = "Limpa ruídos - qualquer celular",
                                                 sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
                                                 downloaded = isFastDownloaded,
                                                 selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
@@ -415,9 +415,9 @@ internal fun VoiceAiInspectorBody(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             VoiceModelBentoCard(
-                                                title = "MossFormer2",
-                                                specTag = "48 kHz",
-                                                subtitle = "Isola vozes e animais",
+                                                title = VoiceEnhanceModel.ULTRA_48K.label,
+                                                specTag = "Máxima",
+                                                subtitle = "Isola vozes ao fundo e animais",
                                                 sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
                                                 downloaded = isUltraDownloaded,
                                                 selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
@@ -509,8 +509,8 @@ internal fun VoiceAiInspectorBody(
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             VoiceSectionHeader(
-                                title = "MODELO DE IA",
-                                badge = "ONNX Offline"
+                                title = "MODO DE LIMPEZA",
+                                badge = "Offline no aparelho"
                             )
 
                             Row(
@@ -518,9 +518,9 @@ internal fun VoiceAiInspectorBody(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 VoiceModelBentoCard(
-                                    title = "GTCRN",
-                                    specTag = "16 kHz",
-                                    subtitle = "Leve - qualquer celular",
+                                    title = VoiceEnhanceModel.STUDIO_FAST.label,
+                                    specTag = "Leve",
+                                    subtitle = "Limpa ruídos - qualquer celular",
                                     sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
                                     downloaded = isFastDownloaded,
                                     selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
@@ -537,9 +537,9 @@ internal fun VoiceAiInspectorBody(
                                     modifier = Modifier.weight(1f)
                                 )
                                 VoiceModelBentoCard(
-                                    title = "MossFormer2",
-                                    specTag = "48 kHz",
-                                    subtitle = "Isola vozes e animais",
+                                    title = VoiceEnhanceModel.ULTRA_48K.label,
+                                    specTag = "Máxima",
+                                    subtitle = "Isola vozes ao fundo e animais",
                                     sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
                                     downloaded = isUltraDownloaded,
                                     selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
@@ -904,8 +904,6 @@ private fun VoiceAiCompletedHeroCard(
         label = "completedHeroSub"
     )
 
-    val modelHz = if (model == VoiceEnhanceModel.ULTRA_48K) "48 kHz" else "16 kHz"
-
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = cardBg,
@@ -983,7 +981,7 @@ private fun VoiceAiCompletedHeroCard(
                         }
                     }
                     Text(
-                        text = "${model.label} $modelHz · ${preset.label} · ${(strength * 100f).roundToInt()}%",
+                        text = "${model.label} · ${preset.label} · ${(strength * 100f).roundToInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = subColor,
                         maxLines = 1,
@@ -1520,19 +1518,19 @@ private fun UltraRamCompatibilityBanner(totalRamMb: Long) {
             MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
             MaterialTheme.colorScheme.onErrorContainer,
             Icons.Rounded.WarningAmber,
-            "Seu aparelho tem $ramLabel de RAM. O MossFormer2 48K pode travar ou fechar por memória - recomendamos o GTCRN."
+            "Seu aparelho tem $ramLabel de memória. O modo Voz de Estúdio pode travar - recomendamos o Voz Clara."
         )
         totalRamMb in 4096L..5999L -> Quad(
             MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.82f),
             MaterialTheme.colorScheme.onTertiaryContainer,
             Icons.Rounded.Memory,
-            "Seu aparelho tem $ramLabel de RAM. O MossFormer2 48K funciona, mas pode levar mais tempo em vídeos longos."
+            "Seu aparelho tem $ramLabel de memória. O modo Voz de Estúdio funciona, mas pode levar mais tempo em vídeos longos."
         )
         else -> Quad(
             MaterialTheme.colorScheme.surfaceContainerHighest,
             MaterialTheme.colorScheme.onSurface,
             Icons.Rounded.CheckCircle,
-            "Aparelho com $ramLabel de RAM - pronto para MossFormer2 48K (remove vozes ao fundo e animais)."
+            "Aparelho com $ramLabel de memória - pronto para Voz de Estúdio (isola vozes ao fundo e animais)."
         )
     }
 
@@ -1576,26 +1574,26 @@ private fun presetVisualFor(preset: VoiceEnhancePreset): VoicePresetVisual = whe
     VoiceEnhancePreset.PODCAST_STUDIO -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.Mic,
-        subtitle = "Som de estúdio",
-        dspSpec = "HPF 82Hz · Comp 3.2:1 · Ar"
+        subtitle = "Som encorpado",
+        dspSpec = "Voz presente e quente de estúdio"
     )
     VoiceEnhancePreset.NATURAL_VOICE -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.Headphones,
         subtitle = "Timbre fiel",
-        dspSpec = "EQ Sutil · Comp 2.1:1"
+        dspSpec = "Limpa mantendo sua voz natural"
     )
     VoiceEnhancePreset.EXTREME_CLEAN -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.Verified,
-        subtitle = "Gate forte",
-        dspSpec = "HPF 100Hz · Gate Forte"
+        subtitle = "Corte forte",
+        dspSpec = "Remove ruídos pesados de fundo"
     )
     VoiceEnhancePreset.GAMEPLAY_MIC -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.SportsEsports,
         subtitle = "Voz e headset",
-        dspSpec = "Presença 3.5kHz · Headset"
+        dspSpec = "Clareza para microfone de headset"
     )
 }
 
@@ -1610,7 +1608,7 @@ private fun VoicePresetBentoSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         VoiceSectionHeader(
-            title = "PRESETS DE MASTERIZAÇÃO",
+            title = "ESTILO DE VOZ",
             badge = activeSpec
         )
         Row(

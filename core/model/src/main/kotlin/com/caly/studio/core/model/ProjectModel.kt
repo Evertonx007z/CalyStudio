@@ -223,8 +223,8 @@ enum class VoiceEnhanceModel(
     val sizeMb: Float,
     val minRecommendedRamMb: Long
 ) {
-    STUDIO_FAST("GTCRN", 1.43f, 2048L),
-    ULTRA_48K("MossFormer2", 94.3f, 6144L)
+    STUDIO_FAST("Voz Clara", 1.43f, 2048L),
+    ULTRA_48K("Voz de Estúdio", 94.3f, 6144L)
 }
 
 @Serializable
@@ -241,9 +241,9 @@ enum class ImageEnhanceModel(
     val sizeMb: Float,
     val minRecommendedRamMb: Long
 ) {
-    FAST_V3("Real-ESRGAN v3", 4.6f, 2048L),
-    ULTRA_PLKSR("RealPLKSR", 28.3f, 4096L),
-    ANIME_ART_6B("Real-ESRGAN 6B", 17.1f, 3072L)
+    FAST_V3("Nitidez Rápida", 4.6f, 2048L),
+    ULTRA_PLKSR("Detalhe Real", 28.3f, 4096L),
+    ANIME_ART_6B("Logos & Arte", 17.1f, 3072L)
 }
 
 @Serializable

@@ -134,7 +134,7 @@ object CalyVoiceAiEngine {
                         dest = dest,
                         fallbackTotalBytes = 754_057L
                     ) { frac, detail ->
-                        onProgress(frac * 0.5f, "Grafo GTCRN ($detail)")
+                        onProgress(frac * 0.5f, "Baixando Voz Clara ($detail)")
                     }
                 }
                 if (!dataDest.exists() || dataDest.length() < 400_000L) {
@@ -143,7 +143,7 @@ object CalyVoiceAiEngine {
                         dest = dataDest,
                         fallbackTotalBytes = 741_232L
                     ) { frac, detail ->
-                        onProgress(0.5f + frac * 0.5f, "Pesos GTCRN ($detail)")
+                        onProgress(0.5f + frac * 0.5f, "Finalizando Voz Clara ($detail)")
                     }
                 }
                 onProgress(1f, "Modelo baixado")
@@ -305,7 +305,7 @@ object CalyVoiceAiEngine {
             VoiceAiProgress(
                 stage = VoiceAiStage.ENHANCING_AI,
                 progress = 0.02f,
-                detail = if (model == VoiceEnhanceModel.ULTRA_48K) "MossFormer2 48 kHz isolando voz..." else "GTCRN 16 kHz limpando ruídos...",
+                detail = if (model == VoiceEnhanceModel.ULTRA_48K) "Voz de Estúdio isolando sua voz..." else "Voz Clara limpando ruídos...",
                 model = model,
                 clipId = clipId
             )
@@ -320,7 +320,7 @@ object CalyVoiceAiEngine {
                         VoiceAiProgress(
                             stage = VoiceAiStage.ENHANCING_AI,
                             progress = frac,
-                            detail = "GTCRN 16 kHz (${(frac * 100).toInt()}%)...",
+                            detail = "Limpando ruídos (${(frac * 100).toInt()}%)...",
                             model = model,
                             clipId = clipId
                         )
@@ -334,7 +334,7 @@ object CalyVoiceAiEngine {
                         VoiceAiProgress(
                             stage = VoiceAiStage.ENHANCING_AI,
                             progress = frac,
-                            detail = "MossFormer2 48 kHz (${(frac * 100).toInt()}%)...",
+                            detail = "Isolando sua voz (${(frac * 100).toInt()}%)...",
                             model = model,
                             clipId = clipId
                         )
@@ -348,7 +348,7 @@ object CalyVoiceAiEngine {
             VoiceAiProgress(
                 stage = VoiceAiStage.MASTERING,
                 progress = 0.85f,
-                detail = "Aplicando estúdio broadcast...",
+                detail = "Aplicando acabamento de estúdio...",
                 model = model,
                 clipId = clipId
             )

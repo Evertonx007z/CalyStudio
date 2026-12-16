@@ -505,7 +505,7 @@ private fun ImageAiConfigSection(
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         ImageSectionHeader(
-            title = "MODELO DE IA",
+            title = "MODO DE MELHORIA",
             badge = "Offline no aparelho"
         )
 
@@ -517,7 +517,7 @@ private fun ImageAiConfigSection(
                 ImageModelBentoCard(
                     title = ImageEnhanceModel.FAST_V3.label,
                     tag = "Leve",
-                    description = "Rápido para fotos do dia a dia",
+                    description = "Melhora fotos comuns em segundos",
                     sizeBadge = if (isFastDownloaded) "Pronto" else "4.6 MB",
                     downloaded = isFastDownloaded,
                     selected = selectedModel == ImageEnhanceModel.FAST_V3,
@@ -539,7 +539,7 @@ private fun ImageAiConfigSection(
             }
             ImageModelBentoCard(
                 title = ImageEnhanceModel.ANIME_ART_6B.label,
-                tag = "Arte & Logos",
+                tag = "Gráfico",
                 description = "Deixa logos, prints, adesivos e desenhos super limpos",
                 sizeBadge = if (isArtDownloaded) "Pronto" else "17.1 MB",
                 downloaded = isArtDownloaded,
@@ -1546,13 +1546,13 @@ private fun ImageRamBanner(
             bg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
             fg = MaterialTheme.colorScheme.onErrorContainer
             icon = Icons.Rounded.WarningAmber
-            message = "Seu aparelho tem $ramLabel de memória. O RealPLKSR pode demorar mais - o Real-ESRGAN v3 é mais rápido aqui."
+            message = "Seu aparelho tem $ramLabel de memória. O modo Detalhe Real pode demorar mais - o Nitidez Rápida é mais veloz aqui."
         }
         isMidRam && model == ImageEnhanceModel.ULTRA_PLKSR -> {
             bg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.82f)
             fg = MaterialTheme.colorScheme.onTertiaryContainer
             icon = Icons.Rounded.Memory
-            message = "Seu aparelho tem $ramLabel de memória - o RealPLKSR funciona bem e pode levar alguns segundos extras."
+            message = "Seu aparelho tem $ramLabel de memória - o modo Detalhe Real funciona bem e pode levar alguns segundos extras."
         }
         model == ImageEnhanceModel.ANIME_ART_6B -> {
             bg = MaterialTheme.colorScheme.surfaceContainerHighest
