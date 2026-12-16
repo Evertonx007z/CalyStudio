@@ -61,6 +61,7 @@ object CalyVoiceAiEngine {
     private const val MOSS_FREQ_BINS = 961
 
     private const val GTCRN_URL = "https://huggingface.co/Vasubuha/gtcrn-speech-enhancement/resolve/main/gtcrn_stream.onnx"
+    private const val GTCRN_DATA_URL = "https://huggingface.co/Vasubuha/gtcrn-speech-enhancement/resolve/main/gtcrn_stream.onnx.data"
     private const val MOSS_URL = "https://huggingface.co/ipsilondev/MossFormer2-SE-48K-ONNX/resolve/main/model.onnx"
 
     fun modelFile(context: Context, model: VoiceEnhanceModel): File {
@@ -71,17 +72,29 @@ object CalyVoiceAiEngine {
         }
     }
 
+    private fun modelDataFile(context: Context, model: VoiceEnhanceModel): File? {
+        val dir = File(context.filesDir, "ai_models").apply { mkdirs() }
+        return when (model) {
+            VoiceEnhanceModel.STUDIO_FAST -> File(dir, "gtcrn_stream.onnx.data")
+            VoiceEnhanceModel.ULTRA_48K -> null
+        }
+    }
+
     fun isModelDownloaded(context: Context, model: VoiceEnhanceModel): Boolean {
         val f = modelFile(context, model)
-        val minBytes = when (model) {
-            VoiceEnhanceModel.STUDIO_FAST -> 400_000L
-            VoiceEnhanceModel.ULTRA_48K -> 70_000_000L
+        return when (model) {
+            VoiceEnhanceModel.STUDIO_FAST -> {
+                val dataFile = modelDataFile(context, model)
+                f.exists() && f.length() >= 400_000L &&
+                    dataFile != null && dataFile.exists() && dataFile.length() >= 400_000L
+            }
+            VoiceEnhanceModel.ULTRA_48K -> f.exists() && f.length() >= 70_000_000L
         }
-        return f.exists() && f.length() >= minBytes
     }
 
     fun deleteModel(context: Context, model: VoiceEnhanceModel) {
         runCatching { modelFile(context, model).delete() }
+        runCatching { modelDataFile(context, model)?.delete() }
     }
 
     private fun cacheDir(context: Context): File =
@@ -112,10 +125,49 @@ object CalyVoiceAiEngine {
             onProgress(1f, "Modelo pronto")
             return@withContext dest
         }
-        val urlStr = when (model) {
-            VoiceEnhanceModel.STUDIO_FAST -> GTCRN_URL
-            VoiceEnhanceModel.ULTRA_48K -> MOSS_URL
+        when (model) {
+            VoiceEnhanceModel.STUDIO_FAST -> {
+                val dataDest = modelDataFile(context, model)!!
+                if (!dest.exists() || dest.length() < 400_000L) {
+                    downloadFileAtomic(
+                        urlStr = GTCRN_URL,
+                        dest = dest,
+                        fallbackTotalBytes = 754_057L
+                    ) { frac, detail ->
+                        onProgress(frac * 0.5f, "Grafo GTCRN ($detail)")
+                    }
+                }
+                if (!dataDest.exists() || dataDest.length() < 400_000L) {
+                    downloadFileAtomic(
+                        urlStr = GTCRN_DATA_URL,
+                        dest = dataDest,
+                        fallbackTotalBytes = 741_232L
+                    ) { frac, detail ->
+                        onProgress(0.5f + frac * 0.5f, "Pesos GTCRN ($detail)")
+                    }
+                }
+                onProgress(1f, "Modelo baixado")
+                dest
+            }
+            VoiceEnhanceModel.ULTRA_48K -> {
+                downloadFileAtomic(
+                    urlStr = MOSS_URL,
+                    dest = dest,
+                    fallbackTotalBytes = (model.sizeMb * 1024f * 1024f).toLong(),
+                    onProgress = onProgress
+                )
+                onProgress(1f, "Modelo baixado")
+                dest
+            }
         }
+    }
+
+    private suspend fun downloadFileAtomic(
+        urlStr: String,
+        dest: File,
+        fallbackTotalBytes: Long,
+        onProgress: (Float, String) -> Unit
+    ) {
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
         if (tmp.exists()) tmp.delete()
 
@@ -147,8 +199,7 @@ object CalyVoiceAiEngine {
                 }
             }
             val activeConn = conn ?: throw IllegalStateException("Falha ao conectar para download")
-            val totalBytes = activeConn.contentLengthLong.takeIf { it > 0L }
-                ?: (model.sizeMb * 1024f * 1024f).toLong()
+            val totalBytes = activeConn.contentLengthLong.takeIf { it > 0L } ?: fallbackTotalBytes
             var downloaded = 0L
             val buffer = ByteArray(64 * 1024)
 
@@ -178,8 +229,6 @@ object CalyVoiceAiEngine {
                 tmp.copyTo(dest, overwrite = true)
                 tmp.delete()
             }
-            onProgress(1f, "Modelo baixado")
-            dest
         } catch (t: Throwable) {
             runCatching { tmp.delete() }
             throw t

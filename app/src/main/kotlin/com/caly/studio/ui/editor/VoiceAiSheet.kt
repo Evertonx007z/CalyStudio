@@ -214,14 +214,19 @@ internal fun VoiceAiInspectorBody(
                         title = "GTCRN",
                         specTag = "16 kHz",
                         subtitle = "Leve - qualquer celular",
-                        sizeBadge = if (isFastDownloaded) "Pronto" else "0.7 MB",
+                        sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
                         downloaded = isFastDownloaded,
                         selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
                         onClick = {
                             if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             selectedModel = VoiceEnhanceModel.STUDIO_FAST
                         },
-                        onDeleteModel = null,
+                        onDeleteModel = if (isFastDownloaded) {
+                            {
+                                onDeleteModel(VoiceEnhanceModel.STUDIO_FAST)
+                                modelCheckNonce++
+                            }
+                        } else null,
                         modifier = Modifier.weight(1f)
                     )
                     VoiceModelBentoCard(

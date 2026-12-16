@@ -731,6 +731,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: kotlinx.coroutines.CancellationException) {
                 _voiceAiProgress.value = VoiceAiProgress(stage = VoiceAiStage.IDLE)
             } catch (t: Throwable) {
+                android.util.Log.e("CalyVoiceAi", "Voice enhancement failed for ${model.name}", t)
                 _voiceAiProgress.value = VoiceAiProgress(
                     stage = VoiceAiStage.FAILED,
                     progress = 0f,
