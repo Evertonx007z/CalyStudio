@@ -183,13 +183,18 @@ import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ExportSettings
 import com.caly.studio.core.model.HardwareProfile
+import com.caly.studio.core.model.ImageEnhanceModel
+import com.caly.studio.core.model.ImageEnhancePreset
+import com.caly.studio.core.model.ImageScaleFactor
 import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.TrackType
 import com.caly.studio.core.model.VideoScaleMode
 import com.caly.studio.core.model.VoiceEnhanceModel
 import com.caly.studio.core.model.VoiceEnhancePreset
+import com.caly.studio.engine.media.CalyImageAiEngine
 import com.caly.studio.engine.media.ExportUiState
 import com.caly.studio.engine.media.HardwareProfileDetector
+import com.caly.studio.engine.media.ImageAiProgress
 import com.caly.studio.engine.media.VoiceAiProgress
 import com.caly.studio.engine.shaders.CalyEffectFactory
 import com.caly.studio.engine.shaders.CalyTextRenderer
@@ -212,6 +217,7 @@ fun EditorScreen(
     hardwareProfile: HardwareProfile,
     exportState: ExportUiState,
     voiceAiProgress: VoiceAiProgress,
+    imageAiProgress: ImageAiProgress,
     onBack: () -> Unit,
     onDisposePreview: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -241,6 +247,14 @@ fun EditorScreen(
     onToggleVoiceBeforeAfter: () -> Unit,
     onDisableVoiceEnhance: () -> Unit,
     onDeleteVoiceModel: (VoiceEnhanceModel) -> Unit,
+    onRunImageEnhance: (ImageEnhanceModel, ImageEnhancePreset, ImageScaleFactor, Float) -> Unit,
+    onCancelImageEnhance: () -> Unit,
+    onDismissImageAiStatus: () -> Unit,
+    onRemasterImage: (ImageEnhancePreset, Float, Boolean) -> Unit,
+    onToggleImageBeforeAfter: () -> Unit,
+    onDisableImageEnhance: () -> Unit,
+    onDeleteImageModel: (ImageEnhanceModel) -> Unit,
+    onSetShowImageCompare: (Boolean) -> Unit,
     onTrimStart: (Long, Boolean) -> Unit,
     onTrimEnd: (Long, Boolean) -> Unit,
     onMoveClip: (String, String, Long, Boolean) -> Unit,
@@ -282,7 +296,7 @@ fun EditorScreen(
         keyboardController?.hide()
     }
 
-    BackHandler(enabled = !uiState.showExportSheet) {
+    BackHandler(enabled = !uiState.showExportSheet && !uiState.showImageCompareViewer) {
         onBack()
     }
     var statusBannerText by remember { mutableStateOf<String?>(null) }
@@ -1017,6 +1031,7 @@ fun EditorScreen(
                             isPlaying = uiState.isPlaying,
                             hardwareProfile = hardwareProfile,
                             voiceAiProgress = voiceAiProgress,
+                            imageAiProgress = imageAiProgress,
                             onUpdateClip = onUpdateClip,
                             onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                             onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
@@ -1029,6 +1044,14 @@ fun EditorScreen(
                             onToggleVoiceBeforeAfter = onToggleVoiceBeforeAfter,
                             onDisableVoiceEnhance = onDisableVoiceEnhance,
                             onDeleteVoiceModel = onDeleteVoiceModel,
+                            onRunImageEnhance = onRunImageEnhance,
+                            onCancelImageEnhance = onCancelImageEnhance,
+                            onDismissImageAiStatus = onDismissImageAiStatus,
+                            onRemasterImage = onRemasterImage,
+                            onToggleImageBeforeAfter = onToggleImageBeforeAfter,
+                            onDisableImageEnhance = onDisableImageEnhance,
+                            onDeleteImageModel = onDeleteImageModel,
+                            onOpenImageCompareViewer = { onSetShowImageCompare(true) },
                             onToggleKeyframe = onToggleKeyframe,
                             onUpdateEasing = onUpdateKeyframeEasing,
                             onClearKeyframes = onClearKeyframes,
@@ -1207,6 +1230,7 @@ fun EditorScreen(
                                 isPlaying = uiState.isPlaying,
                                 hardwareProfile = hardwareProfile,
                                 voiceAiProgress = voiceAiProgress,
+                                imageAiProgress = imageAiProgress,
                                 onUpdateClip = onUpdateClip,
                                 onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                                 onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
@@ -1219,6 +1243,14 @@ fun EditorScreen(
                                 onToggleVoiceBeforeAfter = onToggleVoiceBeforeAfter,
                                 onDisableVoiceEnhance = onDisableVoiceEnhance,
                                 onDeleteVoiceModel = onDeleteVoiceModel,
+                                onRunImageEnhance = onRunImageEnhance,
+                                onCancelImageEnhance = onCancelImageEnhance,
+                                onDismissImageAiStatus = onDismissImageAiStatus,
+                                onRemasterImage = onRemasterImage,
+                                onToggleImageBeforeAfter = onToggleImageBeforeAfter,
+                                onDisableImageEnhance = onDisableImageEnhance,
+                                onDeleteImageModel = onDeleteImageModel,
+                                onOpenImageCompareViewer = { onSetShowImageCompare(true) },
                                 onToggleKeyframe = onToggleKeyframe,
                                 onUpdateEasing = onUpdateKeyframeEasing,
                                 onClearKeyframes = onClearKeyframes,
@@ -1402,12 +1434,23 @@ fun EditorScreen(
                                                     emphasized = true,
                                                     onClick = onSplit
                                                 )
-                                                ExpressiveToolbarItem(
-                                                    icon = Icons.Rounded.Speed,
-                                                    label = stringResource(R.string.editor_speed_tab),
-                                                    active = uiState.inspectorTab == InspectorTab.SPEED,
-                                                    onClick = { onSetInspectorTab(InspectorTab.SPEED) }
-                                                )
+                                                if (uiState.selectedClip?.kind == MediaKind.IMAGE) {
+                                                    ExpressiveToolbarItem(
+                                                        icon = Icons.Rounded.AutoFixHigh,
+                                                        label = "Melhorar IA",
+                                                        active = uiState.inspectorTab == InspectorTab.IMAGE_AI,
+                                                        emphasized = uiState.selectedClip?.imageConfig?.enhanceEnabled != true,
+                                                        onClick = { onSetInspectorTab(InspectorTab.IMAGE_AI) }
+                                                    )
+                                                }
+                                                if (uiState.selectedClip?.kind != MediaKind.IMAGE) {
+                                                    ExpressiveToolbarItem(
+                                                        icon = Icons.Rounded.Speed,
+                                                        label = stringResource(R.string.editor_speed_tab),
+                                                        active = uiState.inspectorTab == InspectorTab.SPEED,
+                                                        onClick = { onSetInspectorTab(InspectorTab.SPEED) }
+                                                    )
+                                                }
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.Tune,
                                                     label = stringResource(R.string.editor_transform),
@@ -1426,12 +1469,14 @@ fun EditorScreen(
                                                     active = uiState.inspectorTab == InspectorTab.COLOR,
                                                     onClick = { onSetInspectorTab(InspectorTab.COLOR) }
                                                 )
-                                                ExpressiveToolbarItem(
-                                                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                                                    label = stringResource(R.string.editor_audio_tab),
-                                                    active = uiState.inspectorTab == InspectorTab.AUDIO,
-                                                    onClick = { onSetInspectorTab(InspectorTab.AUDIO) }
-                                                )
+                                                if (uiState.selectedClip?.kind != MediaKind.IMAGE) {
+                                                    ExpressiveToolbarItem(
+                                                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                                        label = stringResource(R.string.editor_audio_tab),
+                                                        active = uiState.inspectorTab == InspectorTab.AUDIO,
+                                                        onClick = { onSetInspectorTab(InspectorTab.AUDIO) }
+                                                    )
+                                                }
                                                 if (uiState.selectedClip?.kind == MediaKind.VIDEO) {
                                                     ExpressiveToolbarItem(
                                                         icon = Icons.Rounded.AutoFixHigh,
@@ -1687,6 +1732,29 @@ fun EditorScreen(
             onCancelExport = onCancelExport,
             onDismiss = { onShowExport(false) }
         )
+    }
+
+    val compareTargetClip = uiState.selectedClip?.takeIf {
+        it.kind == MediaKind.IMAGE && it.imageConfig.enhanceEnabled && !it.imageConfig.enhancedImagePath.isNullOrBlank()
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = uiState.showImageCompareViewer && compareTargetClip != null,
+        enter = fadeIn(tween(240)) +
+            scaleIn(
+                initialScale = 0.94f,
+                animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)
+            ),
+        exit = fadeOut(tween(180)) +
+            scaleOut(targetScale = 0.96f)
+    ) {
+        if (compareTargetClip != null) {
+            ImageAiCompareOverlay(
+                clip = compareTargetClip,
+                onStrengthChange = { v -> onRemasterImage(compareTargetClip.imageConfig.enhancePreset, v, false) },
+                onStrengthFinished = { onRemasterImage(compareTargetClip.imageConfig.enhancePreset, compareTargetClip.imageConfig.enhanceStrength, true) },
+                onDismiss = { onSetShowImageCompare(false) }
+            )
+        }
     }
 
     val pendingConvert = uiState.pendingAudioConversion
@@ -2361,22 +2429,26 @@ private fun ClipPreviewLayer(
         }
 
     if (clip.kind == MediaKind.IMAGE) {
-        val imageBitmap by produceState<ImageBitmap?>(initialValue = null, clip.mediaUri) {
-            value = withContext(Dispatchers.IO) {
-                runCatching {
-                    val uri = Uri.parse(clip.mediaUri)
-                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it, null, boundsOpts)
-                    }
-                    var sample = 1
-                    val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
-                    while (maxDim / sample > 1920) sample *= 2
-                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it, null, decodeOpts)?.asImageBitmap()
-                    }
-                }.getOrNull()
+        val imgCfg = clip.imageConfig
+        val activeEnhancedPath = imgCfg.enhancedImagePath?.takeIf {
+            imgCfg.enhanceEnabled && !imgCfg.bypassCompare && java.io.File(it).exists()
+        }
+        var imageBitmap by remember(clip.id) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(clip.mediaUri, activeEnhancedPath) {
+            val loaded = withContext(Dispatchers.IO) {
+                if (activeEnhancedPath != null) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply {
+                            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                        }
+                        BitmapFactory.decodeFile(activeEnhancedPath, opts)?.asImageBitmap()
+                    }.getOrNull()
+                } else {
+                    CalyImageAiEngine.decodeOrientedBitmap(context, clip.mediaUri, maxInputEdge = 1920)?.asImageBitmap()
+                }
+            }
+            if (loaded != null) {
+                imageBitmap = loaded
             }
         }
         LaunchedEffect(imageBitmap) {

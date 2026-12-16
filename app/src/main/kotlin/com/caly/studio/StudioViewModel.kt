@@ -29,6 +29,9 @@ import com.caly.studio.core.model.ExportResolution
 import com.caly.studio.core.model.ClipTextConfig
 import com.caly.studio.core.model.ExportSettings
 import com.caly.studio.core.model.HardwareProfile
+import com.caly.studio.core.model.ImageEnhanceModel
+import com.caly.studio.core.model.ImageEnhancePreset
+import com.caly.studio.core.model.ImageScaleFactor
 import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.StudioPreferences
 import com.caly.studio.core.model.TrackType
@@ -37,10 +40,13 @@ import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.core.timeline.TimelineEngine
 import com.caly.studio.core.timeline.TimelineHistory
 import com.caly.studio.engine.media.CalyExportService
+import com.caly.studio.engine.media.CalyImageAiEngine
 import com.caly.studio.engine.media.CalyVoiceAiEngine
 import com.caly.studio.engine.media.ExportStateBus
 import com.caly.studio.engine.media.ExportUiState
 import com.caly.studio.engine.media.HardwareProfileDetector
+import com.caly.studio.engine.media.ImageAiProgress
+import com.caly.studio.engine.media.ImageAiStage
 import com.caly.studio.engine.media.MediaProbe
 import com.caly.studio.engine.media.ProjectRepository
 import com.caly.studio.engine.media.ThumbnailCache
@@ -66,6 +72,7 @@ enum class InspectorTab {
     AUDIO_EQ,
     BEATS,
     VOICE_AI,
+    IMAGE_AI,
     TEXT_EDIT,
     TEXT_PRESETS,
     TEXT_FONT,
@@ -123,6 +130,7 @@ data class EditorUiState(
     val canRedo: Boolean = false,
     val inspectorTab: InspectorTab = InspectorTab.NONE,
     val showExportSheet: Boolean = false,
+    val showImageCompareViewer: Boolean = false,
     val pixelsPerSecond: Float = 72f,
     val thumbnailStrips: Map<String, List<Bitmap>> = emptyMap(),
     val waveforms: Map<String, FloatArray> = emptyMap()
@@ -163,8 +171,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _voiceAiProgress = MutableStateFlow(VoiceAiProgress())
     val voiceAiProgress: StateFlow<VoiceAiProgress> = _voiceAiProgress.asStateFlow()
 
+    private val _imageAiProgress = MutableStateFlow(ImageAiProgress())
+    val imageAiProgress: StateFlow<ImageAiProgress> = _imageAiProgress.asStateFlow()
+
     private var voiceAiJob: Job? = null
     private var voiceRemasterJob: Job? = null
+    private var imageAiJob: Job? = null
+    private var imageRemasterJob: Job? = null
 
     val previewPlayer: ExoPlayer by lazy {
         val attrs = AudioAttributes.Builder()
@@ -632,11 +645,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val prevGroup = when (prevClip?.kind) {
             MediaKind.AUDIO -> 1
             MediaKind.TEXT -> 2
+            MediaKind.IMAGE -> 3
             else -> 0
         }
         val nextGroup = when (nextClip?.kind) {
             MediaKind.AUDIO -> 1
             MediaKind.TEXT -> 2
+            MediaKind.IMAGE -> 3
             else -> 0
         }
         val keepTab = if (clipId == null || (prevClip != null && nextClip != null && prevGroup != nextGroup)) {
@@ -647,7 +662,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _editorState.value = _editorState.value.copy(
             selectedClipId = clipId,
             snapGuideMs = null,
-            inspectorTab = keepTab
+            inspectorTab = keepTab,
+            showImageCompareViewer = if (clipId == null || nextClip?.kind != MediaKind.IMAGE) false else _editorState.value.showImageCompareViewer
         )
     }
 
@@ -816,6 +832,146 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteVoiceModel(model: VoiceEnhanceModel) {
         CalyVoiceAiEngine.deleteModel(appContext, model)
+    }
+
+    fun runImageEnhancement(
+        model: ImageEnhanceModel,
+        preset: ImageEnhancePreset,
+        scaleFactor: ImageScaleFactor,
+        strength: Float
+    ) {
+        val clip = _editorState.value.selectedClip ?: return
+        if (clip.kind != MediaKind.IMAGE) return
+        imageAiJob?.cancel()
+        pausePreview()
+        imageAiJob = viewModelScope.launch {
+            try {
+                val result = CalyImageAiEngine.enhanceClipImage(
+                    context = appContext,
+                    clipId = clip.id,
+                    mediaUri = clip.mediaUri,
+                    model = model,
+                    preset = preset,
+                    scaleFactor = scaleFactor,
+                    strength = strength,
+                    hardwareProfile = hardwareProfile,
+                    onUpdate = { _imageAiProgress.value = it }
+                )
+                val latestProject = _editorState.value.project ?: return@launch
+                val updated = TimelineEngine.updateClip(latestProject, clip.id) { c ->
+                    c.copy(
+                        imageConfig = c.imageConfig.copy(
+                            enhanceEnabled = true,
+                            enhanceModel = model,
+                            enhancePreset = preset,
+                            scaleFactor = scaleFactor,
+                            enhanceStrength = strength,
+                            bypassCompare = false,
+                            enhancedImagePath = result.outputPath,
+                            sourceWidth = result.sourceWidth,
+                            sourceHeight = result.sourceHeight,
+                            outputWidth = result.outputWidth,
+                            outputHeight = result.outputHeight
+                        )
+                    )
+                }
+                commitProject(updated)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _imageAiProgress.value = ImageAiProgress(stage = ImageAiStage.IDLE)
+            } catch (t: Throwable) {
+                android.util.Log.e("CalyImageAi", "Image enhancement failed for ${model.name}", t)
+                _imageAiProgress.value = ImageAiProgress(
+                    stage = ImageAiStage.FAILED,
+                    progress = 0f,
+                    detail = t.message ?: "Erro ao melhorar imagem com IA",
+                    model = model,
+                    clipId = clip.id
+                )
+            }
+        }
+    }
+
+    fun cancelImageEnhancement() {
+        imageAiJob?.cancel()
+        imageAiJob = null
+        _imageAiProgress.value = ImageAiProgress(stage = ImageAiStage.IDLE)
+    }
+
+    fun dismissImageAiStatus() {
+        _imageAiProgress.value = ImageAiProgress(stage = ImageAiStage.IDLE)
+    }
+
+    fun remasterSelectedImage(
+        preset: ImageEnhancePreset,
+        strength: Float,
+        commit: Boolean
+    ) {
+        val clip = _editorState.value.selectedClip ?: return
+        if (clip.kind != MediaKind.IMAGE) return
+        val cfg = clip.imageConfig
+        updateSelectedClip(commit = commit) { c ->
+            c.copy(
+                imageConfig = c.imageConfig.copy(
+                    enhancePreset = preset,
+                    enhanceStrength = strength
+                )
+            )
+        }
+        if (!cfg.enhanceEnabled) return
+        imageRemasterJob?.cancel()
+        imageRemasterJob = viewModelScope.launch {
+            if (!commit) kotlinx.coroutines.delay(95L)
+            val newPath = CalyImageAiEngine.remasterFromCache(
+                context = appContext,
+                clipId = clip.id,
+                model = cfg.enhanceModel,
+                scaleFactor = cfg.scaleFactor,
+                preset = preset,
+                strength = strength
+            ) ?: return@launch
+            val proj = _editorState.value.project ?: return@launch
+            val next = TimelineEngine.updateClip(proj, clip.id) { c ->
+                c.copy(
+                    imageConfig = c.imageConfig.copy(
+                        enhancePreset = preset,
+                        enhanceStrength = strength,
+                        enhancedImagePath = newPath
+                    )
+                )
+            }
+            if (commit) commitProject(next) else previewProjectEdit(next)
+        }
+    }
+
+    fun toggleImageBeforeAfter() {
+        updateSelectedClip(commit = true) { c ->
+            c.copy(
+                imageConfig = c.imageConfig.copy(
+                    bypassCompare = !c.imageConfig.bypassCompare
+                )
+            )
+        }
+    }
+
+    fun disableImageEnhancement() {
+        _editorState.value = _editorState.value.copy(showImageCompareViewer = false)
+        updateSelectedClip(commit = true) { c ->
+            c.copy(
+                imageConfig = c.imageConfig.copy(
+                    enhanceEnabled = false,
+                    bypassCompare = false
+                )
+            )
+        }
+    }
+
+    fun deleteImageModel(model: ImageEnhanceModel) {
+        CalyImageAiEngine.deleteModel(appContext, model)
+    }
+
+    fun setShowImageCompareViewer(show: Boolean) {
+        if (show) pausePreview()
+        _editorState.value = _editorState.value.copy(showImageCompareViewer = show)
     }
 
     fun setInspectorTab(tab: InspectorTab) {
@@ -1277,6 +1433,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         voiceAiJob?.cancel()
         voiceRemasterJob?.cancel()
+        imageAiJob?.cancel()
+        imageRemasterJob?.cancel()
         runCatching { previewPlayer.release() }
         runCatching { overlayPlayer.release() }
         runCatching { audioTrackPlayer.release() }

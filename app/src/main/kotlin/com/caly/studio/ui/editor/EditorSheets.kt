@@ -122,10 +122,14 @@ import com.caly.studio.core.model.ExportCodec
 import com.caly.studio.core.model.ExportResolution
 import com.caly.studio.core.model.ExportSettings
 import com.caly.studio.core.model.HardwareProfile
+import com.caly.studio.core.model.ImageEnhanceModel
+import com.caly.studio.core.model.ImageEnhancePreset
+import com.caly.studio.core.model.ImageScaleFactor
 import com.caly.studio.core.model.VideoScaleMode
 import com.caly.studio.core.model.VoiceEnhanceModel
 import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.engine.media.ExportUiState
+import com.caly.studio.engine.media.ImageAiProgress
 import com.caly.studio.engine.media.VoiceAiProgress
 import com.caly.studio.ui.home.formatTimecodeShort
 import java.util.Locale
@@ -173,6 +177,7 @@ fun ClipInspectorPanel(
     isPlaying: Boolean = false,
     hardwareProfile: HardwareProfile? = null,
     voiceAiProgress: VoiceAiProgress = VoiceAiProgress(),
+    imageAiProgress: ImageAiProgress = ImageAiProgress(),
     onUpdateClip: (commit: Boolean, (Clip) -> Clip) -> Unit,
     onPickCustomFont: () -> Unit = {},
     onTriggerTextAnimPreview: () -> Unit = {},
@@ -185,6 +190,14 @@ fun ClipInspectorPanel(
     onToggleVoiceBeforeAfter: () -> Unit = {},
     onDisableVoiceEnhance: () -> Unit = {},
     onDeleteVoiceModel: (VoiceEnhanceModel) -> Unit = {},
+    onRunImageEnhance: (ImageEnhanceModel, ImageEnhancePreset, ImageScaleFactor, Float) -> Unit = { _, _, _, _ -> },
+    onCancelImageEnhance: () -> Unit = {},
+    onDismissImageAiStatus: () -> Unit = {},
+    onRemasterImage: (ImageEnhancePreset, Float, Boolean) -> Unit = { _, _, _ -> },
+    onToggleImageBeforeAfter: () -> Unit = {},
+    onDisableImageEnhance: () -> Unit = {},
+    onDeleteImageModel: (ImageEnhanceModel) -> Unit = {},
+    onOpenImageCompareViewer: () -> Unit = {},
     onToggleKeyframe: (Set<AnimatableProperty>?) -> Unit = {},
     onUpdateEasing: (BezierEasing, Set<AnimatableProperty>?, Boolean) -> Unit = { _, _, _ -> },
     onClearKeyframes: (Set<AnimatableProperty>?) -> Unit = {},
@@ -234,6 +247,7 @@ fun ClipInspectorPanel(
                 InspectorTab.AUDIO_EQ -> Icons.Rounded.Equalizer to stringResource(R.string.editor_eq_tab)
                 InspectorTab.BEATS -> Icons.Rounded.AutoAwesome to stringResource(R.string.editor_beats_tab)
                 InspectorTab.VOICE_AI -> Icons.Rounded.AutoFixHigh to "Voz IA Estúdio"
+                InspectorTab.IMAGE_AI -> Icons.Rounded.AutoFixHigh to "Melhorar Foto IA"
                 InspectorTab.TEXT_EDIT -> Icons.Rounded.Edit to "Editar Texto"
                 InspectorTab.TEXT_PRESETS -> Icons.Rounded.AutoAwesome to "Estilos Pro"
                 InspectorTab.TEXT_FONT -> Icons.Rounded.FontDownload to "Tipografia"
@@ -277,7 +291,7 @@ fun ClipInspectorPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (tab != InspectorTab.VOICE_AI) {
+                    if (tab != InspectorTab.VOICE_AI && tab != InspectorTab.IMAGE_AI) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -302,6 +316,7 @@ fun ClipInspectorPanel(
                                         }
                                         InspectorTab.BEATS -> onClearBeats()
                                         InspectorTab.VOICE_AI -> onDisableVoiceEnhance()
+                                        InspectorTab.IMAGE_AI -> onDisableImageEnhance()
                                         InspectorTab.TEXT_EDIT -> onUpdateClip(true) { c ->
                                             val cur = c.textConfig ?: ClipTextConfig()
                                             c.copy(textConfig = cur.copy(alignment = com.caly.studio.core.model.TextAlignment.CENTER, allCaps = false, italic = false))
@@ -406,6 +421,19 @@ fun ClipInspectorPanel(
                         onToggleBeforeAfter = onToggleVoiceBeforeAfter,
                         onDisableVoiceEnhance = onDisableVoiceEnhance,
                         onDeleteModel = onDeleteVoiceModel
+                    )
+                    InspectorTab.IMAGE_AI -> ImageAiInspectorBody(
+                        clip = clip,
+                        hardwareProfile = hardwareProfile,
+                        imageAiProgress = imageAiProgress,
+                        onRunImageEnhance = onRunImageEnhance,
+                        onCancelImageEnhance = onCancelImageEnhance,
+                        onDismissImageAiStatus = onDismissImageAiStatus,
+                        onRemasterImage = onRemasterImage,
+                        onToggleBeforeAfter = onToggleImageBeforeAfter,
+                        onDisableImageEnhance = onDisableImageEnhance,
+                        onDeleteModel = onDeleteImageModel,
+                        onOpenFullCompare = onOpenImageCompareViewer
                     )
                     InspectorTab.TEXT_EDIT -> TextEditInspectorBody(
                         clip = clip,

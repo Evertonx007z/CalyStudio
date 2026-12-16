@@ -1582,8 +1582,18 @@ private fun TimelineClipBlock(
                     )
                 }
             }
-            if (clip.audioConfig.voiceEnhanceEnabled) {
-                val aiActive = !clip.audioConfig.voiceEnhanceBypassCompare
+            val hasAiEnhance = clip.audioConfig.voiceEnhanceEnabled || clip.imageConfig.enhanceEnabled
+            if (hasAiEnhance) {
+                val aiActive = if (clip.kind == MediaKind.IMAGE) {
+                    !clip.imageConfig.bypassCompare
+                } else {
+                    !clip.audioConfig.voiceEnhanceBypassCompare
+                }
+                val aiLabel = if (clip.kind == MediaKind.IMAGE && clip.imageConfig.enhanceEnabled) {
+                    "${clip.imageConfig.scaleFactor.label} IA"
+                } else {
+                    "IA"
+                }
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = if (aiActive) {
@@ -1604,7 +1614,7 @@ private fun TimelineClipBlock(
                             modifier = Modifier.size(10.dp)
                         )
                         Text(
-                            text = "IA",
+                            text = aiLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = if (aiActive) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
