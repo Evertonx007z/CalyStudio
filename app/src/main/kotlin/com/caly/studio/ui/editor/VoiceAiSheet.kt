@@ -28,16 +28,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -81,6 +83,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.LocalStudioPreferences
 import com.caly.studio.core.model.Clip
@@ -152,7 +155,13 @@ internal fun VoiceAiInspectorBody(
                 onCancel = onCancelVoiceEnhance
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 390.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (isFailed) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -192,13 +201,19 @@ internal fun VoiceAiInspectorBody(
                     }
                 }
 
+                VoiceSectionHeader(
+                    title = "MODELO DE IA",
+                    badge = "ONNX Offline"
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     VoiceModelBentoCard(
-                        title = "Estúdio IA",
-                        subtitle = "Rápido - qualquer celular",
+                        title = "GTCRN",
+                        specTag = "16 kHz",
+                        subtitle = "Leve - qualquer celular",
                         sizeBadge = if (isFastDownloaded) "Pronto" else "0.7 MB",
                         downloaded = isFastDownloaded,
                         selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
@@ -210,7 +225,8 @@ internal fun VoiceAiInspectorBody(
                         modifier = Modifier.weight(1f)
                     )
                     VoiceModelBentoCard(
-                        title = "Ultra 48 kHz",
+                        title = "MossFormer2",
+                        specTag = "48 kHz",
                         subtitle = "Isola vozes e animais",
                         sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
                         downloaded = isUltraDownloaded,
@@ -233,7 +249,7 @@ internal fun VoiceAiInspectorBody(
                     UltraRamCompatibilityBanner(totalRamMb = hardwareProfile?.totalRamMb ?: 0L)
                 }
 
-                VoicePresetStrip(
+                VoicePresetBentoSection(
                     selected = cfg.voiceEnhancePreset,
                     onSelect = { nextPreset ->
                         if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -417,13 +433,58 @@ internal fun VoiceAiInspectorBody(
     }
 }
 
+@Composable
+private fun VoiceSectionHeader(
+    title: String,
+    badge: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        AnimatedContent(
+            targetState = badge,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "voiceHeaderBadge"
+        ) { currentBadge ->
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+            ) {
+                Text(
+                    text = currentBadge,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 10.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun VoiceAiProcessingPortal(
     progress: VoiceAiProgress,
     onCancel: () -> Unit
 ) {
-    val prefs = LocalStudioPreferences.current
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -456,7 +517,7 @@ private fun VoiceAiProcessingPortal(
     val stageTitle = when (progress.stage) {
         VoiceAiStage.DOWNLOADING_MODEL -> "Baixando ${progress.model.label}"
         VoiceAiStage.DECODING_AUDIO -> "Analisando Áudio"
-        VoiceAiStage.ENHANCING_AI -> "Purificando Voz com IA"
+        VoiceAiStage.ENHANCING_AI -> "Purificando Voz (${progress.model.label})"
         VoiceAiStage.MASTERING -> "Masterizando Estúdio"
         else -> "Processando..."
     }
@@ -604,6 +665,7 @@ private fun VoiceAiProcessingPortal(
 @Composable
 private fun VoiceModelBentoCard(
     title: String,
+    specTag: String,
     subtitle: String,
     sizeBadge: String,
     downloaded: Boolean,
@@ -614,18 +676,36 @@ private fun VoiceModelBentoCard(
 ) {
     val prefs = LocalStudioPreferences.current
     val corner by animateDpAsState(
-        targetValue = if (selected) 14.dp else 18.dp,
-        animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
+        targetValue = if (selected) 15.dp else 20.dp,
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
         label = "voiceCardCorner"
     )
     val bg by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            MaterialTheme.colorScheme.primaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
         animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
         label = "voiceCardBg"
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "voiceCardTitle"
+    )
+    val subColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "voiceCardSub"
     )
     val safeCorner = corner.coerceAtLeast(6.dp)
 
@@ -634,15 +714,19 @@ private fun VoiceModelBentoCard(
         color = bg,
         border = BorderStroke(
             width = if (selected) 1.8.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            }
         ),
         modifier = modifier
             .clip(RoundedCornerShape(safeCorner))
             .clickable(onClick = onClick)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -652,48 +736,83 @@ private fun VoiceModelBentoCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                if (onDeleteModel != null) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = subColor,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable(onClick = onDeleteModel)
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    }
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (downloaded) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    Text(
+                        text = specTag,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = titleColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (downloaded) {
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        }
+                    } else {
+                        if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.10f)
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHighest
                         }
-                    ) {
-                        Text(
-                            text = sizeBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (downloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
                     }
-                    if (onDeleteModel != null) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable(onClick = onDeleteModel)
-                        )
-                    }
+                ) {
+                    Text(
+                        text = sizeBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp
+                        ),
+                        color = if (downloaded) {
+                            if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                        } else {
+                            subColor
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = subColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -707,28 +826,29 @@ private fun UltraRamCompatibilityBanner(totalRamMb: Long) {
     val ramLabel = String.format(Locale.US, "%.1f GB", ramGb)
     val (bg, fg, icon, message) = when {
         totalRamMb in 1L..4095L -> Quad(
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
             MaterialTheme.colorScheme.onErrorContainer,
             Icons.Rounded.WarningAmber,
-            "Seu aparelho tem $ramLabel de RAM. O Ultra 48 kHz pode travar ou fechar por memória - recomendamos o Estúdio IA."
+            "Seu aparelho tem $ramLabel de RAM. O MossFormer2 48K pode travar ou fechar por memória - recomendamos o GTCRN."
         )
         totalRamMb in 4096L..5999L -> Quad(
-            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f),
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.82f),
             MaterialTheme.colorScheme.onTertiaryContainer,
             Icons.Rounded.Memory,
-            "Seu aparelho tem $ramLabel de RAM. O Ultra 48 kHz roda em segundo plano, mas pode demorar mais em vídeos longos."
+            "Seu aparelho tem $ramLabel de RAM. O MossFormer2 48K funciona, mas pode levar mais tempo em vídeos longos."
         )
         else -> Quad(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-            MaterialTheme.colorScheme.onPrimaryContainer,
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurface,
             Icons.Rounded.CheckCircle,
-            "Aparelho com $ramLabel de RAM - pronto para o Modo Ultra 48 kHz (remove vozes ao fundo e animais)."
+            "Aparelho com $ramLabel de RAM - pronto para MossFormer2 48K (remove vozes ao fundo e animais)."
         )
     }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = bg,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.14f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -754,68 +874,205 @@ private fun UltraRamCompatibilityBanner(totalRamMb: Long) {
 
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
+private data class VoicePresetVisual(
+    val preset: VoiceEnhancePreset,
+    val icon: ImageVector,
+    val subtitle: String,
+    val dspSpec: String
+)
+
+private fun presetVisualFor(preset: VoiceEnhancePreset): VoicePresetVisual = when (preset) {
+    VoiceEnhancePreset.PODCAST_STUDIO -> VoicePresetVisual(
+        preset = preset,
+        icon = Icons.Rounded.Mic,
+        subtitle = "Estúdio encorpado",
+        dspSpec = "HPF 82Hz · Comp 3.2:1 · Ar"
+    )
+    VoiceEnhancePreset.NATURAL_VOICE -> VoicePresetVisual(
+        preset = preset,
+        icon = Icons.Rounded.Headphones,
+        subtitle = "Timbre fiel e suave",
+        dspSpec = "EQ Sutil · Comp 2.1:1"
+    )
+    VoiceEnhancePreset.EXTREME_CLEAN -> VoicePresetVisual(
+        preset = preset,
+        icon = Icons.Rounded.Verified,
+        subtitle = "Gate alto e corte",
+        dspSpec = "HPF 100Hz · Gate Forte"
+    )
+    VoiceEnhancePreset.GAMEPLAY_MIC -> VoicePresetVisual(
+        preset = preset,
+        icon = Icons.Rounded.SportsEsports,
+        subtitle = "Voz acima do jogo",
+        dspSpec = "Presença 3.5kHz · Headset"
+    )
+}
+
 @Composable
-private fun VoicePresetStrip(
+private fun VoicePresetBentoSection(
     selected: VoiceEnhancePreset,
     onSelect: (VoiceEnhancePreset) -> Unit
 ) {
-    val prefs = LocalStudioPreferences.current
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(VoiceEnhancePreset.entries, key = { it.name }) { preset ->
-            val isSel = preset == selected
-            val corner by animateDpAsState(
-                targetValue = if (isSel) 12.dp else 18.dp,
-                animationSpec = CalyMotion.spatialSpring(prefs.motionPreference),
-                label = "vpCorner"
-            )
-            val bg by animateColorAsState(
-                targetValue = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
-                label = "vpBg"
-            )
-            val fg by animateColorAsState(
-                targetValue = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
-                label = "vpFg"
-            )
-            val icon: ImageVector = when (preset) {
-                VoiceEnhancePreset.PODCAST_STUDIO -> Icons.Rounded.Mic
-                VoiceEnhancePreset.NATURAL_VOICE -> Icons.Rounded.Headphones
-                VoiceEnhancePreset.EXTREME_CLEAN -> Icons.Rounded.Verified
-                VoiceEnhancePreset.GAMEPLAY_MIC -> Icons.Rounded.SportsEsports
-            }
-            val safeCorner = corner.coerceAtLeast(4.dp)
+    val activeSpec = remember(selected) { presetVisualFor(selected).dspSpec }
+    val row1 = remember { listOf(presetVisualFor(VoiceEnhancePreset.PODCAST_STUDIO), presetVisualFor(VoiceEnhancePreset.NATURAL_VOICE)) }
+    val row2 = remember { listOf(presetVisualFor(VoiceEnhancePreset.EXTREME_CLEAN), presetVisualFor(VoiceEnhancePreset.GAMEPLAY_MIC)) }
 
-            Surface(
-                shape = RoundedCornerShape(safeCorner),
-                color = bg,
-                border = if (!isSel) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)) else null,
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        VoiceSectionHeader(
+            title = "PRESETS DE MASTERIZAÇÃO",
+            badge = activeSpec
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            row1.forEach { item ->
+                VoicePresetBentoCard(
+                    item = item,
+                    selected = item.preset == selected,
+                    onClick = { onSelect(item.preset) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            row2.forEach { item ->
+                VoicePresetBentoCard(
+                    item = item,
+                    selected = item.preset == selected,
+                    onClick = { onSelect(item.preset) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoicePresetBentoCard(
+    item: VoicePresetVisual,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val prefs = LocalStudioPreferences.current
+    val corner by animateDpAsState(
+        targetValue = if (selected) 14.dp else 19.dp,
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "vpCardCorner"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "vpCardBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "vpCardFg"
+    )
+    val subFg by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "vpCardSubFg"
+    )
+    val badgeBg by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "vpIconBg"
+    )
+    val safeCorner = corner.coerceAtLeast(6.dp)
+
+    Surface(
+        shape = RoundedCornerShape(safeCorner),
+        color = bg,
+        border = if (!selected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        } else {
+            null
+        },
+        modifier = modifier
+            .clip(RoundedCornerShape(safeCorner))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(safeCorner))
-                    .clickable { onSelect(preset) }
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = item.preset.label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                    ),
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = subFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AnimatedVisibility(
+                visible = selected,
+                enter = scaleIn(initialScale = 0.5f) + fadeIn(),
+                exit = scaleOut(targetScale = 0.5f) + fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = icon,
+                        imageVector = Icons.Rounded.Check,
                         contentDescription = null,
                         tint = fg,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = fg,
-                        maxLines = 1,
-                        softWrap = false
+                        modifier = Modifier.size(12.dp)
                     )
                 }
             }

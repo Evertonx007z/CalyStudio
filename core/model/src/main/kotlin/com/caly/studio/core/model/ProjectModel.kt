@@ -223,8 +223,8 @@ enum class VoiceEnhanceModel(
     val sizeMb: Float,
     val minRecommendedRamMb: Long
 ) {
-    STUDIO_FAST("Estúdio IA", 0.72f, 2048L),
-    ULTRA_48K("Ultra 48 kHz", 94.3f, 6144L)
+    STUDIO_FAST("GTCRN", 0.72f, 2048L),
+    ULTRA_48K("MossFormer2", 94.3f, 6144L)
 }
 
 @Serializable

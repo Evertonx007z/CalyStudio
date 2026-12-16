@@ -256,7 +256,7 @@ object CalyVoiceAiEngine {
             VoiceAiProgress(
                 stage = VoiceAiStage.ENHANCING_AI,
                 progress = 0.02f,
-                detail = if (model == VoiceEnhanceModel.ULTRA_48K) "Isolando voz em 48 kHz..." else "Removendo ruídos com IA...",
+                detail = if (model == VoiceEnhanceModel.ULTRA_48K) "MossFormer2 48 kHz isolando voz..." else "GTCRN 16 kHz limpando ruídos...",
                 model = model,
                 clipId = clipId
             )
@@ -271,7 +271,7 @@ object CalyVoiceAiEngine {
                         VoiceAiProgress(
                             stage = VoiceAiStage.ENHANCING_AI,
                             progress = frac,
-                            detail = "Isolando voz (${(frac * 100).toInt()}%)...",
+                            detail = "GTCRN 16 kHz (${(frac * 100).toInt()}%)...",
                             model = model,
                             clipId = clipId
                         )
