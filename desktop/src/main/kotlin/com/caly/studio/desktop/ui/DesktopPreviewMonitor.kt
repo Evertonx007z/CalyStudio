@@ -123,12 +123,15 @@ fun DesktopPreviewMonitor(
                     .weight(1f)
                     .fillMaxWidth()
                     .background(Color(0xFF08090D))
-                    .clipToBounds()
-                    .padding(14.dp),
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
-                val availW = constraints.maxWidth.toFloat().coerceAtLeast(64f)
-                val availH = constraints.maxHeight.toFloat().coerceAtLeast(64f)
+                val density = LocalDensity.current
+                val padPx = with(density) { 40.dp.toPx() }
+                val vpW = constraints.maxWidth.toFloat().coerceAtLeast(64f)
+                val vpH = constraints.maxHeight.toFloat().coerceAtLeast(64f)
+                val availW = (vpW - padPx * 2f).coerceAtLeast(64f)
+                val availH = (vpH - padPx * 2f).coerceAtLeast(64f)
                 val targetRatio = project.aspectRatio.ratio
                 val baseW: Float
                 val baseH: Float
@@ -141,7 +144,10 @@ fun DesktopPreviewMonitor(
                 }
 
                 val zoom = state.previewZoom.coerceIn(0.4f, 2.5f)
-                val density = LocalDensity.current
+                val effW = baseW * zoom
+                val effH = baseH * zoom
+                val stageLeft = (vpW - effW) * 0.5f
+                val stageTop = (vpH - effH) * 0.5f
                 val stageWDp = with(density) { baseW.toDp() }
                 val stageHDp = with(density) { baseH.toDp() }
                 val primaryColor = MaterialTheme.colorScheme.primary
@@ -161,16 +167,11 @@ fun DesktopPreviewMonitor(
 
                 Box(
                     modifier = Modifier
-                        .size(stageWDp, stageHDp)
-                        .graphicsLayer {
-                            scaleX = zoom
-                            scaleY = zoom
-                        }
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black)
-                        .pointerInput(baseW, baseH) {
+                        .fillMaxSize()
+                        .pointerInput(baseW, baseH, stageLeft, stageTop, zoom) {
                             detectDragGestures(
-                                onDragStart = { startPos ->
+                                onDragStart = { rawStart ->
+                                    val startPos = Offset((rawStart.x - stageLeft) / zoom, (rawStart.y - stageTop) / zoom)
                                     val st = latestState
                                     val sel = st.selectedClip
                                     if (sel == null || sel.kind == MediaKind.AUDIO) {
@@ -203,16 +204,18 @@ fun DesktopPreviewMonitor(
                                     val rx = (dx * kotlin.math.cos(rad) - dy * kotlin.math.sin(rad)).toFloat()
                                     val ry = (dx * kotlin.math.sin(rad) + dy * kotlin.math.cos(rad)).toFloat()
 
-                                    val rotKnobDist = kotlin.math.hypot((rx).toDouble(), (ry + boxHalfH + 26f).toDouble()).toFloat()
+                                    val knobOffset = 26f / zoom
+                                    val hitTol = 22f / zoom
+                                    val rotKnobDist = kotlin.math.hypot(rx.toDouble(), (ry + boxHalfH + knobOffset).toDouble()).toFloat()
                                     val corners = listOf(
                                         Offset(-boxHalfW, -boxHalfH),
                                         Offset(boxHalfW, -boxHalfH),
                                         Offset(-boxHalfW, boxHalfH),
                                         Offset(boxHalfW, boxHalfH)
                                     )
-                                    val nearCorner = corners.any { kotlin.math.hypot((rx - it.x).toDouble(), (ry - it.y).toDouble()) <= 20.0 }
+                                    val nearCorner = corners.any { kotlin.math.hypot((rx - it.x).toDouble(), (ry - it.y).toDouble()) <= hitTol }
                                     activeHandleMode = when {
-                                        rotKnobDist <= 20f -> 3
+                                        rotKnobDist <= hitTol -> 3
                                         nearCorner -> 2
                                         else -> 1
                                     }
@@ -237,8 +240,9 @@ fun DesktopPreviewMonitor(
                                     activeHandleMode = 0
                                     controller.commitTransientEdit()
                                 }
-                            ) { change, dragAmount ->
+                            ) { change, rawDrag ->
                                 change.consume()
+                                val dragAmount = Offset(rawDrag.x / zoom, rawDrag.y / zoom)
                                 val st = latestState
                                 val sel = st.selectedClip ?: return@detectDragGestures
                                 if (sel.kind == MediaKind.AUDIO || activeHandleMode == 0) return@detectDragGestures
@@ -297,9 +301,10 @@ fun DesktopPreviewMonitor(
                                 }
                             }
                         }
-                        .pointerInput(baseW, baseH) {
+                        .pointerInput(baseW, baseH, stageLeft, stageTop, zoom) {
                             detectTapGestures(
-                                onTap = { tapPos ->
+                                onTap = { rawTap ->
+                                    val tapPos = Offset((rawTap.x - stageLeft) / zoom, (rawTap.y - stageTop) / zoom)
                                     val st = latestState
                                     val proj = st.activeProject ?: return@detectTapGestures
                                     val tMs = controller.livePlayheadMs.value
@@ -361,16 +366,59 @@ fun DesktopPreviewMonitor(
                                     }
                                 }
                             )
-                        }
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    PreviewStageCanvas(
+                    Box(
+                        modifier = Modifier
+                            .size(stageWDp, stageHDp)
+                            .graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                            }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black)
+                    ) {
+                        PreviewStageCanvas(
+                            visualTracks = visualTracks,
+                            isPlaying = state.isPlaying,
+                            showSafeGuides = state.showSafeGuides,
+                            snapCenterX = snapCenterX,
+                            snapCenterY = snapCenterY,
+                            primaryColor = primaryColor,
+                            controller = controller
+                        )
+
+                        if (project.clipCount == 0) {
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Arraste seus vídeos, fotos ou áudios aqui",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "ou clique em Importar Mídia à esquerda",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.42f)
+                                )
+                            }
+                        }
+                    }
+
+                    PreviewSelectionOverlay(
                         visualTracks = visualTracks,
                         selectedClipId = state.selectedClipId,
                         isPlaying = state.isPlaying,
-                        showSafeGuides = state.showSafeGuides,
-                        snapCenterX = snapCenterX,
-                        snapCenterY = snapCenterY,
-                        primaryColor = primaryColor,
+                        stageLeft = stageLeft,
+                        stageTop = stageTop,
+                        baseW = baseW,
+                        baseH = baseH,
+                        zoom = zoom,
                         controller = controller
                     )
 
@@ -388,26 +436,6 @@ fun DesktopPreviewMonitor(
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    if (project.clipCount == 0) {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Arraste seus vídeos, fotos ou áudios aqui",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.7f)
-                            )
-                            Text(
-                                text = "ou clique em Importar Mídia à esquerda",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.42f)
                             )
                         }
                     }
@@ -552,7 +580,6 @@ private fun PreviewTimecodeDisplay(
 @Composable
 private fun PreviewStageCanvas(
     visualTracks: List<com.caly.studio.core.model.Track>,
-    selectedClipId: String?,
     isPlaying: Boolean,
     showSafeGuides: Boolean,
     snapCenterX: Boolean,
@@ -587,15 +614,6 @@ private fun PreviewStageCanvas(
                         canvasWidth = cw,
                         canvasHeight = ch
                     )
-                    if (!isPlaying && clip.id == selectedClipId && clip.textConfig != null) {
-                        val tr = clip.evaluateTransformAt(localMs)
-                        val bounds = DesktopTextRenderer.measureTextBounds(clip.textConfig!!, cw, ch)
-                        val bx = cw * (0.5f + tr.translationX)
-                        val by = ch * (0.5f + tr.translationY)
-                        val bw = bounds.boxWidthPx * tr.scale
-                        val bh = bounds.boxHeightPx * tr.scale
-                        drawSelectionGizmo(skCanvas, bx, by, bw, bh, tr.rotationDegrees, 0xFF7C4DFF.toInt())
-                    }
                 } else {
                     val skImg = liveFrames[clip.id] ?: continue
                     val transform = clip.evaluateTransformAt(localMs)
@@ -632,19 +650,6 @@ private fun PreviewStageCanvas(
                     DesktopExportEngine.drawClipVignette(skCanvas, dstRect, grade.vignette, transform.opacity)
                     skCanvas.restore()
 
-                    if (!isPlaying && clip.id == selectedClipId) {
-                        val gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else 0xFFB388FF.toInt()
-                        drawSelectionGizmo(
-                            skCanvas = skCanvas,
-                            cx = cx,
-                            cy = cy,
-                            bw = dw * transform.scale,
-                            bh = dh * transform.scale,
-                            rotationDeg = transform.rotationDegrees,
-                            accentArgb = gizmoColor
-                        )
-                    }
-
                     layerPaint.colorFilter = null
                     cf?.close()
                 }
@@ -661,6 +666,72 @@ private fun PreviewStageCanvas(
         }
         if (snapCenterX) drawLine(primaryColor, Offset(cw * 0.5f, 0f), Offset(cw * 0.5f, ch), 1.5f)
         if (snapCenterY) drawLine(primaryColor, Offset(0f, ch * 0.5f), Offset(cw, ch * 0.5f), 1.5f)
+    }
+}
+
+@Composable
+private fun PreviewSelectionOverlay(
+    visualTracks: List<com.caly.studio.core.model.Track>,
+    selectedClipId: String?,
+    isPlaying: Boolean,
+    stageLeft: Float,
+    stageTop: Float,
+    baseW: Float,
+    baseH: Float,
+    zoom: Float,
+    controller: DesktopStudioController
+) {
+    if (isPlaying || selectedClipId == null) return
+    val livePreview by controller.livePreview.collectAsState()
+    val timeMs = livePreview.playheadMs
+    val liveFrames = livePreview.frames
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        drawIntoCanvas { composeCanvas ->
+            val skCanvas = composeCanvas.skiaCanvas
+            for (track in visualTracks) {
+                val clip = track.clips.firstOrNull {
+                    it.id == selectedClipId && (
+                        timeMs in it.startPositionMs until it.endPositionMs ||
+                            (timeMs > 0L && timeMs == it.endPositionMs)
+                        )
+                } ?: continue
+                val localMs = (timeMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+                val tr = clip.evaluateTransformAt(localMs)
+                val cx = stageLeft + baseW * (0.5f + tr.translationX) * zoom
+                val cy = stageTop + baseH * (0.5f + tr.translationY) * zoom
+                val bw: Float
+                val bh: Float
+                val gizmoColor: Int
+                if (clip.kind == MediaKind.TEXT && clip.textConfig != null) {
+                    val b = DesktopTextRenderer.measureTextBounds(clip.textConfig!!, baseW, baseH)
+                    bw = b.boxWidthPx * tr.scale * zoom
+                    bh = b.boxHeightPx * tr.scale * zoom
+                    gizmoColor = 0xFF7C4DFF.toInt()
+                } else {
+                    val skImg = liveFrames[clip.id]
+                    val iw = (skImg?.width ?: clip.width).toFloat().coerceAtLeast(1f)
+                    val ih = (skImg?.height ?: clip.height).toFloat().coerceAtLeast(1f)
+                    val fitScale = if (tr.scaleMode == VideoScaleMode.FILL) {
+                        max(baseW / iw, baseH / ih)
+                    } else {
+                        min(baseW / iw, baseH / ih)
+                    }
+                    bw = iw * fitScale * tr.scale * zoom
+                    bh = ih * fitScale * tr.scale * zoom
+                    gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else 0xFFB388FF.toInt()
+                }
+                drawSelectionGizmo(
+                    skCanvas = skCanvas,
+                    cx = cx,
+                    cy = cy,
+                    bw = bw,
+                    bh = bh,
+                    rotationDeg = tr.rotationDegrees,
+                    accentArgb = gizmoColor
+                )
+            }
+        }
     }
 }
 

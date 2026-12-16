@@ -164,8 +164,10 @@ fun DesktopTimelinePanel(
 
     val pps = state.pixelsPerSecond.coerceIn(24f, 320f)
     val density = LocalDensity.current
+    val startPadDp = 22.dp
+    val startPadPx = with(density) { startPadDp.toPx() }
     val totalTimelineMs = max(project.totalDurationMs + 15_000L, 45_000L)
-    val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() }
+    val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() } + startPadDp * 2
     val trackHeaderWidth = 178.dp
     val trackHeight = state.preferences.timelineTrackHeightDp.coerceIn(44, 84).dp
     val trackSpacing = 6.dp
@@ -339,6 +341,7 @@ fun DesktopTimelinePanel(
                         TimeRulerBar(
                             totalMs = totalTimelineMs,
                             pps = pps,
+                            startPadPx = startPadPx,
                             widthDp = contentWidthDp,
                             onSeekMs = { controller.seekTo(it) }
                         )
@@ -396,6 +399,7 @@ fun DesktopTimelinePanel(
                                                 trackHeight = trackHeight,
                                                 trackStridePx = trackStridePx,
                                                 pps = pps,
+                                                startPadPx = startPadPx,
                                                 playheadMsProvider = { state.playheadMs },
                                                 thumbnails = state.clipThumbnails[clip.id].orEmpty(),
                                                 waveform = state.clipWaveforms[clip.id],
@@ -408,7 +412,7 @@ fun DesktopTimelinePanel(
                                 }
 
                                 state.snapGuideMs?.let { snapMs ->
-                                    val snapX = ((snapMs / 1000f) * pps).roundToInt()
+                                    val snapX = (startPadPx + (snapMs / 1000f) * pps).roundToInt()
                                     Box(
                                         modifier = Modifier
                                             .zIndex(30f)
@@ -422,7 +426,7 @@ fun DesktopTimelinePanel(
                                 state.splitEffect?.let { ev ->
                                     val tIdx = project.tracks.indexOfFirst { it.id == ev.trackId }
                                     if (tIdx >= 0) {
-                                        val centerX = (ev.splitPositionMs / 1000f) * pps
+                                        val centerX = startPadPx + (ev.splitPositionMs / 1000f) * pps
                                         val topY = topPadPx + tIdx * trackStridePx
                                         Box(modifier = Modifier.fillMaxSize().zIndex(40f)) {
                                             DesktopSplitScissorOverlay(
@@ -441,7 +445,7 @@ fun DesktopTimelinePanel(
                                 state.deleteEffect?.let { ev ->
                                     val tIdx = project.tracks.indexOfFirst { it.id == ev.trackId }
                                     if (tIdx >= 0) {
-                                        val leftX = (ev.startPositionMs / 1000f) * pps
+                                        val leftX = startPadPx + (ev.startPositionMs / 1000f) * pps
                                         val widthPx = ((ev.durationMs / 1000f) * pps).coerceAtLeast(28f)
                                         val topY = topPadPx + tIdx * trackStridePx
                                         Box(modifier = Modifier.fillMaxSize().zIndex(40f)) {
@@ -461,7 +465,7 @@ fun DesktopTimelinePanel(
                                 state.audioMorphEffect?.let { ev ->
                                     val tIdx = project.tracks.indexOfFirst { it.id == ev.trackId }
                                     if (tIdx >= 0) {
-                                        val leftX = (ev.startPositionMs / 1000f) * pps
+                                        val leftX = startPadPx + (ev.startPositionMs / 1000f) * pps
                                         val widthPx = ((ev.durationMs / 1000f) * pps).coerceAtLeast(28f)
                                         val topY = topPadPx + tIdx * trackStridePx
                                         Box(modifier = Modifier.fillMaxSize().zIndex(40f)) {
@@ -483,6 +487,7 @@ fun DesktopTimelinePanel(
                     TimelinePlayheadOverlay(
                         isPlaying = state.isPlaying,
                         pps = pps,
+                        startPadPx = startPadPx,
                         hScroll = hScroll,
                         primaryColor = primaryColor,
                         controller = controller
@@ -549,6 +554,7 @@ fun DesktopTimelinePanel(
 private fun TimelinePlayheadOverlay(
     isPlaying: Boolean,
     pps: Float,
+    startPadPx: Float,
     hScroll: androidx.compose.foundation.ScrollState,
     primaryColor: Color,
     controller: DesktopStudioController
@@ -556,7 +562,7 @@ private fun TimelinePlayheadOverlay(
     val livePlayheadMs by controller.livePlayheadMs.collectAsState()
     LaunchedEffect(livePlayheadMs, isPlaying, pps) {
         if (isPlaying) {
-            val playheadX = ((livePlayheadMs / 1000f) * pps).roundToInt()
+            val playheadX = (startPadPx + (livePlayheadMs / 1000f) * pps).roundToInt()
             val viewportW = hScroll.viewportSize
             if (viewportW > 0) {
                 val rightBound = hScroll.value + viewportW - 96
@@ -569,7 +575,7 @@ private fun TimelinePlayheadOverlay(
         }
     }
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val playheadPx = ((livePlayheadMs / 1000f) * pps) - hScroll.value
+        val playheadPx = startPadPx + ((livePlayheadMs / 1000f) * pps) - hScroll.value
         if (playheadPx in -20f..(size.width + 20f)) {
             drawLine(
                 color = primaryColor,
@@ -601,6 +607,7 @@ private fun DesktopDraggableClipBlock(
     trackHeight: Dp,
     trackStridePx: Float,
     pps: Float,
+    startPadPx: Float,
     playheadMsProvider: () -> Long,
     thumbnails: List<ImageBitmap>,
     waveform: FloatArray?,
@@ -623,7 +630,7 @@ private fun DesktopDraggableClipBlock(
     val showHandles = isSelected && !isLifted && !track.isLocked
 
     val baseLeftPx = (clip.startPositionMs / 1000f) * pps
-    val effectiveLeftPx = (if (isLifted) {
+    val effectiveLeftPx = startPadPx + (if (isLifted) {
         (dragController.originStartMs / 1000f) * pps + dragController.accumX
     } else {
         baseLeftPx
@@ -1248,6 +1255,7 @@ private fun DesktopAudioMorphOverlay(
 private fun TimeRulerBar(
     totalMs: Long,
     pps: Float,
+    startPadPx: Float,
     widthDp: Dp,
     onSeekMs: (Long) -> Unit
 ) {
@@ -1266,32 +1274,32 @@ private fun TimeRulerBar(
             .width(widthDp)
             .height(28.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .pointerInput(pps) {
+            .pointerInput(pps, startPadPx) {
                 detectTapGestures { offset ->
-                    val ms = ((offset.x / pps) * 1000f).toLong().coerceAtLeast(0L)
+                    val ms = (((offset.x - startPadPx) / pps) * 1000f).toLong().coerceAtLeast(0L)
                     onSeekMs(ms)
                 }
             }
-            .pointerInput(pps) {
+            .pointerInput(pps, startPadPx) {
                 detectDragGestures { change, _ ->
                     change.consume()
-                    val ms = ((change.position.x / pps) * 1000f).toLong().coerceAtLeast(0L)
+                    val ms = (((change.position.x - startPadPx) / pps) * 1000f).toLong().coerceAtLeast(0L)
                     onSeekMs(ms)
                 }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             for (s in 0..totalSecs step stepSec) {
-                val x = s * pps
+                val x = startPadPx + s * pps
                 drawLine(tickColor, Offset(x, size.height * 0.45f), Offset(x, size.height), 1.2f)
-                val halfX = (s + stepSec * 0.5f) * pps
+                val halfX = startPadPx + (s + stepSec * 0.5f) * pps
                 if (halfX < size.width) {
                     drawLine(tickColor.copy(alpha = 0.45f), Offset(halfX, size.height * 0.72f), Offset(halfX, size.height), 1f)
                 }
             }
         }
         for (s in 0..totalSecs step stepSec) {
-            val xPx = (s * pps).roundToInt()
+            val xPx = (startPadPx + s * pps).roundToInt()
             Text(
                 text = formatDurationShort(s * 1000L),
                 style = MaterialTheme.typography.labelSmall,
