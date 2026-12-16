@@ -402,6 +402,7 @@ fun ClipInspectorPanel(
                         onDismissVoiceAiStatus = onDismissVoiceAiStatus,
                         onRemasterVoice = onRemasterVoice,
                         onToggleBeforeAfter = onToggleVoiceBeforeAfter,
+                        onDisableVoiceEnhance = onDisableVoiceEnhance,
                         onDeleteModel = onDeleteVoiceModel
                     )
                     InspectorTab.TEXT_EDIT -> TextEditInspectorBody(

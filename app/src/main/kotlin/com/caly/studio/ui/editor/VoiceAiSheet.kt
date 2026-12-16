@@ -1,8 +1,13 @@
 package com.caly.studio.ui.editor
 
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -10,6 +15,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -61,6 +67,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,8 +80,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -93,13 +103,90 @@ import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.engine.media.CalyVoiceAiEngine
 import com.caly.studio.engine.media.VoiceAiProgress
 import com.caly.studio.engine.media.VoiceAiStage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private enum class VoiceAiPanelMode {
+    PROCESSING,
+    CELEBRATING,
+    READY
+}
+
+private object StudioChimePlayer {
+    private const val SAMPLE_RATE = 44_100
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    fun playCompletionChime() {
+        scope.launch {
+            runCatching {
+                val durationSec = 0.72
+                val totalSamples = (SAMPLE_RATE * durationSec).toInt()
+                val pcm = ShortArray(totalSamples)
+                val notes = doubleArrayOf(523.25, 659.25, 783.99, 1046.50)
+                val noteStarts = doubleArrayOf(0.0, 0.068, 0.136, 0.210)
+                val noteDecays = doubleArrayOf(6.8, 6.2, 5.4, 4.2)
+
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / SAMPLE_RATE
+                    var sample = 0.0
+                    for (n in notes.indices) {
+                        val dt = t - noteStarts[n]
+                        if (dt >= 0.0) {
+                            val attack = (dt / 0.008).coerceAtMost(1.0)
+                            val env = attack * exp(-dt * noteDecays[n])
+                            val freq = notes[n]
+                            val fundamental = sin(2.0 * PI * freq * dt)
+                            val harmonic = 0.24 * sin(2.0 * PI * (freq * 2.0) * dt) * exp(-dt * 9.0)
+                            val shimmer = 0.08 * sin(2.0 * PI * (freq * 3.0) * dt) * exp(-dt * 14.0)
+                            sample += (fundamental + harmonic + shimmer) * env
+                        }
+                    }
+                    val tailFade = if (t > durationSec - 0.06) {
+                        ((durationSec - t) / 0.06).coerceIn(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                    val scaled = (sample * 0.20 * tailFade).coerceIn(-0.92, 0.92)
+                    pcm[i] = (scaled * 32767.0).toInt().toShort()
+                }
+
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .build()
+                try {
+                    track.write(pcm, 0, pcm.size)
+                    track.play()
+                    delay((durationSec * 1000).toLong() + 80L)
+                } finally {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -112,6 +199,7 @@ internal fun VoiceAiInspectorBody(
     onDismissVoiceAiStatus: () -> Unit,
     onRemasterVoice: (VoiceEnhancePreset, Float, Boolean) -> Unit,
     onToggleBeforeAfter: () -> Unit,
+    onDisableVoiceEnhance: () -> Unit,
     onDeleteModel: (VoiceEnhanceModel) -> Unit
 ) {
     val context = LocalContext.current
@@ -135,297 +223,637 @@ internal fun VoiceAiInspectorBody(
             voiceAiProgress.stage == VoiceAiStage.ENHANCING_AI ||
             voiceAiProgress.stage == VoiceAiStage.MASTERING
         )
+    val isCelebratingThisClip = voiceAiProgress.clipId == clip.id &&
+        voiceAiProgress.stage == VoiceAiStage.COMPLETED
     val isFailed = voiceAiProgress.clipId == clip.id && voiceAiProgress.stage == VoiceAiStage.FAILED
     val hasProcessedAudio = cfg.voiceEnhanceEnabled &&
         !cfg.enhancedAudioPath.isNullOrBlank() &&
         File(cfg.enhancedAudioPath!!).exists()
     val modelChangedSinceProcess = hasProcessedAudio && selectedModel != cfg.voiceEnhanceModel
 
+    val panelMode = when {
+        isProcessingThisClip -> VoiceAiPanelMode.PROCESSING
+        isCelebratingThisClip -> VoiceAiPanelMode.CELEBRATING
+        else -> VoiceAiPanelMode.READY
+    }
+
     AnimatedContent(
-        targetState = isProcessingThisClip,
+        targetState = panelMode,
         transitionSpec = {
-            (scaleIn(initialScale = 0.94f, animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)) + fadeIn()) togetherWith
-                (scaleOut(targetScale = 0.96f) + fadeOut())
+            (scaleIn(initialScale = 0.94f, animationSpec = CalyMotion.spatialSpring(prefs.motionPreference)) + fadeIn(tween(220))) togetherWith
+                (scaleOut(targetScale = 0.96f) + fadeOut(tween(160)))
         },
         label = "voiceAiStageSwap"
-    ) { busy ->
-        if (busy) {
-            VoiceAiProcessingPortal(
-                progress = voiceAiProgress,
-                onCancel = onCancelVoiceEnhance
-            )
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 390.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (isFailed) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = voiceAiProgress.detail.ifBlank { "Erro ao processar voz" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable(onClick = onDismissVoiceAiStatus)
-                            )
-                        }
-                    }
-                }
-
-                VoiceSectionHeader(
-                    title = "MODELO DE IA",
-                    badge = "ONNX Offline"
+    ) { mode ->
+        when (mode) {
+            VoiceAiPanelMode.PROCESSING -> {
+                VoiceAiProcessingPortal(
+                    progress = voiceAiProgress,
+                    onCancel = onCancelVoiceEnhance
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            }
+            VoiceAiPanelMode.CELEBRATING -> {
+                VoiceAiCelebrationPortal(
+                    model = voiceAiProgress.model,
+                    preset = cfg.voiceEnhancePreset,
+                    hapticEnabled = prefs.hapticFeedbackEnabled,
+                    onFinished = onDismissVoiceAiStatus
+                )
+            }
+            VoiceAiPanelMode.READY -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    VoiceModelBentoCard(
-                        title = "GTCRN",
-                        specTag = "16 kHz",
-                        subtitle = "Leve - qualquer celular",
-                        sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
-                        downloaded = isFastDownloaded,
-                        selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
-                        onClick = {
-                            if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            selectedModel = VoiceEnhanceModel.STUDIO_FAST
-                        },
-                        onDeleteModel = if (isFastDownloaded) {
-                            {
-                                onDeleteModel(VoiceEnhanceModel.STUDIO_FAST)
-                                modelCheckNonce++
-                            }
-                        } else null,
-                        modifier = Modifier.weight(1f)
-                    )
-                    VoiceModelBentoCard(
-                        title = "MossFormer2",
-                        specTag = "48 kHz",
-                        subtitle = "Isola vozes e animais",
-                        sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
-                        downloaded = isUltraDownloaded,
-                        selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
-                        onClick = {
-                            if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            selectedModel = VoiceEnhanceModel.ULTRA_48K
-                        },
-                        onDeleteModel = if (isUltraDownloaded) {
-                            {
-                                onDeleteModel(VoiceEnhanceModel.ULTRA_48K)
-                                modelCheckNonce++
-                            }
-                        } else null,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                AnimatedVisibility(visible = selectedModel == VoiceEnhanceModel.ULTRA_48K) {
-                    UltraRamCompatibilityBanner(totalRamMb = hardwareProfile?.totalRamMb ?: 0L)
-                }
-
-                VoicePresetBentoSection(
-                    selected = cfg.voiceEnhancePreset,
-                    onSelect = { nextPreset ->
-                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRemasterVoice(nextPreset, cfg.voiceEnhanceStrength, true)
-                    }
-                )
-
-                if (hasProcessedAudio) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val showingClean = !cfg.voiceEnhanceBypassCompare
-                        val toggleBg by animateColorAsState(
-                            targetValue = if (showingClean) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
-                            label = "voiceAbBg"
-                        )
-                        val toggleFg by animateColorAsState(
-                            targetValue = if (showingClean) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
-                            label = "voiceAbFg"
-                        )
+                    if (isFailed) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = toggleBg,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = voiceAiProgress.detail.ifBlank { "Erro ao processar voz" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable(onClick = onDismissVoiceAiStatus)
+                                )
+                            }
+                        }
+                    }
+
+                    if (hasProcessedAudio) {
+                        VoiceAiCompletedHeroCard(
+                            model = cfg.voiceEnhanceModel,
+                            preset = cfg.voiceEnhancePreset,
+                            strength = cfg.voiceEnhanceStrength,
+                            showingClean = !cfg.voiceEnhanceBypassCompare,
+                            modelChangedSinceProcess = modelChangedSinceProcess,
+                            pendingModel = selectedModel,
+                            onSelectCleanMode = { wantClean ->
+                                if (wantClean == cfg.voiceEnhanceBypassCompare) {
                                     if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onToggleBeforeAfter()
                                 }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (showingClean) Icons.Rounded.AutoAwesome else Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = toggleFg,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (showingClean) "Voz IA Ativa (Toque: Antes)" else "Original (Toque: Depois)",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = toggleFg,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (modelChangedSinceProcess) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
                             },
+                            onStrengthChange = { v -> onRemasterVoice(cfg.voiceEnhancePreset, v, false) },
+                            onStrengthFinished = { onRemasterVoice(cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength, true) },
+                            onReprocess = {
+                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
+                            },
+                            onDisable = {
+                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDisableVoiceEnhance()
+                            }
+                        )
+                    }
+
+                    VoiceSectionHeader(
+                        title = "MODELO DE IA",
+                        badge = "ONNX Offline"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VoiceModelBentoCard(
+                            title = "GTCRN",
+                            specTag = "16 kHz",
+                            subtitle = "Leve - qualquer celular",
+                            sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
+                            downloaded = isFastDownloaded,
+                            selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
+                            onClick = {
+                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedModel = VoiceEnhanceModel.STUDIO_FAST
+                            },
+                            onDeleteModel = if (isFastDownloaded) {
+                                {
+                                    onDeleteModel(VoiceEnhanceModel.STUDIO_FAST)
+                                    modelCheckNonce++
+                                }
+                            } else null,
+                            modifier = Modifier.weight(1f)
+                        )
+                        VoiceModelBentoCard(
+                            title = "MossFormer2",
+                            specTag = "48 kHz",
+                            subtitle = "Isola vozes e animais",
+                            sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
+                            downloaded = isUltraDownloaded,
+                            selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
+                            onClick = {
+                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedModel = VoiceEnhanceModel.ULTRA_48K
+                            },
+                            onDeleteModel = if (isUltraDownloaded) {
+                                {
+                                    onDeleteModel(VoiceEnhanceModel.ULTRA_48K)
+                                    modelCheckNonce++
+                                }
+                            } else null,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = selectedModel == VoiceEnhanceModel.ULTRA_48K) {
+                        UltraRamCompatibilityBanner(totalRamMb = hardwareProfile?.totalRamMb ?: 0L)
+                    }
+
+                    VoicePresetBentoSection(
+                        selected = cfg.voiceEnhancePreset,
+                        onSelect = { nextPreset ->
+                            if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRemasterVoice(nextPreset, cfg.voiceEnhanceStrength, true)
+                        }
+                    )
+
+                    if (!hasProcessedAudio) {
+                        val needsDownload = when (selectedModel) {
+                            VoiceEnhanceModel.STUDIO_FAST -> !isFastDownloaded
+                            VoiceEnhanceModel.ULTRA_48K -> !isUltraDownloaded
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(20.dp))
                                 .clickable {
-                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
                                 }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.fillMaxSize(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Refresh,
+                                    imageVector = if (needsDownload) Icons.Rounded.Download else Icons.Rounded.AutoFixHigh,
                                     contentDescription = null,
-                                    tint = if (modelChangedSinceProcess) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    modifier = Modifier.size(16.dp)
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(19.dp)
                                 )
-                                if (modelChangedSinceProcess) {
-                                    Text(
-                                        text = "Aplicar",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (needsDownload) {
+                                        "Baixar ${selectedModel.label} e Limpar Voz"
+                                    } else {
+                                        "Limpar Voz com ${selectedModel.label}"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceAiCelebrationPortal(
+    model: VoiceEnhanceModel,
+    preset: VoiceEnhancePreset,
+    hapticEnabled: Boolean,
+    onFinished: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val primary = MaterialTheme.colorScheme.primary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+
+    val sealScale = remember { Animatable(0.32f) }
+    val checkDraw = remember { Animatable(0f) }
+    val burstProgress = remember { Animatable(0f) }
+    val textAlpha = remember { Animatable(0f) }
+
+    val infinite = rememberInfiniteTransition(label = "voiceCelebrateSpin")
+    val spinDeg by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "celebrateSpin"
+    )
+
+    LaunchedEffect(Unit) {
+        if (hapticEnabled) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        StudioChimePlayer.playCompletionChime()
+        launch {
+            sealScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.52f, stiffness = 360f)
+            )
+        }
+        launch {
+            burstProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 1150, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            delay(140L)
+            checkDraw.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            delay(180L)
+            textAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 320)
+            )
+        }
+        delay(1750L)
+        onFinished()
+    }
+
+    val particles = remember {
+        List(18) { idx ->
+            val angle = (idx.toDouble() / 18.0) * 2.0 * PI + if (idx % 2 == 0) 0.08 else -0.06
+            val dist = if (idx % 3 == 0) 1.0f else if (idx % 2 == 0) 0.78f else 0.58f
+            val radius = if (idx % 3 == 0) 3.4f else 2.3f
+            Triple(angle, dist, radius)
+        }
+    }
+
+    val badgePath = remember { Path() }
+    val checkFullPath = remember { Path() }
+    val checkSegmentPath = remember { Path() }
+    val pathMeasure = remember { PathMeasure() }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = surfaceHigh,
+        border = BorderStroke(1.5.dp, primary.copy(alpha = 0.48f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onFinished)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val burst = burstProgress.value
+                    val s = sealScale.value
+
+                    val ring1Radius = (28.dp.toPx() + 58.dp.toPx() * burst)
+                    val ring1Alpha = ((1f - burst) * 0.55f).coerceIn(0f, 1f)
+                    drawCircle(
+                        color = primary.copy(alpha = ring1Alpha),
+                        radius = ring1Radius,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = (3.dp.toPx() * (1f - burst * 0.65f)).coerceAtLeast(1f))
+                    )
+
+                    val delayedBurst = ((burst - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                    if (delayedBurst > 0f) {
+                        val ring2Radius = (24.dp.toPx() + 74.dp.toPx() * delayedBurst)
+                        val ring2Alpha = ((1f - delayedBurst) * 0.36f).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = tertiary.copy(alpha = ring2Alpha),
+                            radius = ring2Radius,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 1.8.dp.toPx())
+                        )
+                    }
+
+                    val maxReach = 62.dp.toPx()
+                    val particleFade = (1f - (burst * 1.1f).coerceAtMost(1f)).coerceIn(0f, 1f)
+                    if (particleFade > 0.01f) {
+                        for (i in particles.indices) {
+                            val (angle, distFactor, dotDp) = particles[i]
+                            val travel = (20.dp.toPx() + maxReach * distFactor * burst)
+                            val px = cx + (cos(angle) * travel).toFloat()
+                            val py = cy + (sin(angle) * travel).toFloat()
+                            val dotColor = if (i % 2 == 0) primary else tertiary
+                            drawCircle(
+                                color = dotColor.copy(alpha = particleFade * 0.9f),
+                                radius = dotDp.dp.toPx() * (0.5f + 0.5f * particleFade),
+                                center = Offset(px, py)
+                            )
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Intensidade da Limpeza",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val rBase = 33.dp.toPx() * s
+                    val lobes = 10
+                    val rotRad = Math.toRadians(spinDeg.toDouble())
+                    badgePath.reset()
+                    val pts = 72
+                    for (p in 0..pts) {
+                        val a = (p.toDouble() / pts) * 2.0 * PI
+                        val r = rBase * (1.0 + 0.085 * sin(lobes * a))
+                        val px = cx + (r * cos(a + rotRad)).toFloat()
+                        val py = cy + (r * sin(a + rotRad)).toFloat()
+                        if (p == 0) badgePath.moveTo(px, py) else badgePath.lineTo(px, py)
+                    }
+                    badgePath.close()
+
+                    drawPath(
+                        path = badgePath,
+                        brush = Brush.radialGradient(
+                            colors = listOf(primary, lerp(primary, tertiary, 0.28f)),
+                            center = Offset(cx, cy),
+                            radius = (rBase * 1.35f).coerceAtLeast(1f)
+                        )
+                    )
+                    drawPath(
+                        path = badgePath,
+                        color = Color.White.copy(alpha = 0.32f),
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+
+                    val cProg = checkDraw.value
+                    if (cProg > 0.01f) {
+                        val cs = 15.dp.toPx() * s
+                        checkFullPath.reset()
+                        checkFullPath.moveTo(cx - cs * 0.72f, cy + cs * 0.04f)
+                        checkFullPath.lineTo(cx - cs * 0.16f, cy + cs * 0.58f)
+                        checkFullPath.lineTo(cx + cs * 0.78f, cy - cs * 0.52f)
+                        pathMeasure.setPath(checkFullPath, false)
+                        checkSegmentPath.reset()
+                        pathMeasure.getSegment(0f, pathMeasure.length * cProg, checkSegmentPath, true)
+                        drawPath(
+                            path = checkSegmentPath,
+                            color = onPrimary,
+                            style = Stroke(
+                                width = 3.6.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
                             )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest
-                            ) {
-                                Text(
-                                    text = "${(cfg.voiceEnhanceStrength * 100f).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Slider(
-                            value = cfg.voiceEnhanceStrength.coerceIn(0f, 1f),
-                            onValueChange = { v -> onRemasterVoice(cfg.voiceEnhancePreset, v, false) },
-                            onValueChangeFinished = {
-                                onRemasterVoice(cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength, true)
-                            },
-                            valueRange = 0f..1f,
-                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                } else {
-                    val needsDownload = when (selectedModel) {
-                        VoiceEnhanceModel.STUDIO_FAST -> !isFastDownloaded
-                        VoiceEnhanceModel.ULTRA_48K -> !isUltraDownloaded
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable {
-                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
-                            }
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.graphicsLayer { alpha = textAlpha.value }
+            ) {
+                Text(
+                    text = "Voz Purificada!",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "${model.label} · ${preset.label}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Text(
+                    text = "Toque para ajustar ou comparar Antes e Depois",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceAiCompletedHeroCard(
+    model: VoiceEnhanceModel,
+    preset: VoiceEnhancePreset,
+    strength: Float,
+    showingClean: Boolean,
+    modelChangedSinceProcess: Boolean,
+    pendingModel: VoiceEnhanceModel,
+    onSelectCleanMode: (Boolean) -> Unit,
+    onStrengthChange: (Float) -> Unit,
+    onStrengthFinished: () -> Unit,
+    onReprocess: () -> Unit,
+    onDisable: () -> Unit
+) {
+    val prefs = LocalStudioPreferences.current
+    val cardBg by animateColorAsState(
+        targetValue = if (showingClean) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "completedHeroBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (showingClean) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "completedHeroBorder"
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (showingClean) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "completedHeroTitle"
+    )
+    val subColor by animateColorAsState(
+        targetValue = if (showingClean) {
+            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "completedHeroSub"
+    )
+
+    val modelHz = if (model == VoiceEnhanceModel.ULTRA_48K) "48 kHz" else "16 kHz"
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(1.3.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(
+                            if (showingClean) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (showingClean) Icons.Rounded.Verified else Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = if (showingClean) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showingClean) "Voz Purificada" else "Ouvindo Original",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (showingClean) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
                         ) {
-                            Icon(
-                                imageVector = if (needsDownload) Icons.Rounded.Download else Icons.Rounded.AutoFixHigh,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (needsDownload) {
-                                    "Baixar ${selectedModel.label} e Limpar Voz"
-                                } else {
-                                    "Limpar Voz com ${selectedModel.label}"
-                                },
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                text = if (showingClean) "Concluído" else "Antes",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
+                                color = if (showingClean) titleColor else subColor,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${model.label} $modelHz · ${preset.label} · ${(strength * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (modelChangedSinceProcess) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+                    },
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onReprocess)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = if (modelChangedSinceProcess) 9.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = if (modelChangedSinceProcess) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(15.dp)
+                        )
+                        if (modelChangedSinceProcess) {
+                            Text(
+                                text = "Usar ${pendingModel.label}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 maxLines = 1,
                                 softWrap = false
@@ -433,7 +861,136 @@ internal fun VoiceAiInspectorBody(
                         }
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f))
+                        .clickable(onClick = onDisable),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VoiceAbSegmentPill(
+                        label = "Original (Antes)",
+                        icon = Icons.Rounded.GraphicEq,
+                        selected = !showingClean,
+                        onClick = { onSelectCleanMode(false) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    VoiceAbSegmentPill(
+                        label = "Voz IA (Depois)",
+                        icon = Icons.Rounded.AutoAwesome,
+                        selected = showingClean,
+                        onClick = { onSelectCleanMode(true) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Intensidade da Limpeza",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = subColor
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                    ) {
+                        Text(
+                            text = "${(strength * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Slider(
+                    value = strength.coerceIn(0f, 1f),
+                    onValueChange = onStrengthChange,
+                    onValueChangeFinished = onStrengthFinished,
+                    valueRange = 0f..1f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceAbSegmentPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val prefs = LocalStudioPreferences.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "abSegBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = CalyMotion.effectsSpring(prefs.motionPreference),
+        label = "abSegFg"
+    )
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = bg,
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = fg,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -890,25 +1447,25 @@ private fun presetVisualFor(preset: VoiceEnhancePreset): VoicePresetVisual = whe
     VoiceEnhancePreset.PODCAST_STUDIO -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.Mic,
-        subtitle = "Estúdio encorpado",
+        subtitle = "Som de estúdio",
         dspSpec = "HPF 82Hz · Comp 3.2:1 · Ar"
     )
     VoiceEnhancePreset.NATURAL_VOICE -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.Headphones,
-        subtitle = "Timbre fiel e suave",
+        subtitle = "Timbre fiel",
         dspSpec = "EQ Sutil · Comp 2.1:1"
     )
     VoiceEnhancePreset.EXTREME_CLEAN -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.Verified,
-        subtitle = "Gate alto e corte",
+        subtitle = "Gate forte",
         dspSpec = "HPF 100Hz · Gate Forte"
     )
     VoiceEnhancePreset.GAMEPLAY_MIC -> VoicePresetVisual(
         preset = preset,
         icon = Icons.Rounded.SportsEsports,
-        subtitle = "Voz acima do jogo",
+        subtitle = "Voz e headset",
         dspSpec = "Presença 3.5kHz · Headset"
     )
 }

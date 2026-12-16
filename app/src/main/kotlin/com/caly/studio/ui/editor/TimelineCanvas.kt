@@ -1582,6 +1582,37 @@ private fun TimelineClipBlock(
                     )
                 }
             }
+            if (clip.audioConfig.voiceEnhanceEnabled) {
+                val aiActive = !clip.audioConfig.voiceEnhanceBypassCompare
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (aiActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        Color.Black.copy(alpha = 0.62f)
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (aiActive) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            text = "IA",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (aiActive) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
         }
         }
 
