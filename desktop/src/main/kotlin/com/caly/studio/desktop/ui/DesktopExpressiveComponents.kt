@@ -254,12 +254,7 @@ fun DesktopExpressiveButton(
     val hovered by interaction.collectIsHoveredAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            !enabled -> 1f
-            pressed -> 0.94f
-            hovered -> 1.025f
-            else -> 1f
-        },
+        targetValue = if (pressed && enabled) 0.95f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val corner by animateDpAsState(
@@ -323,11 +318,7 @@ fun DesktopMorphingPill(
     val hovered by interaction.collectIsHoveredAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.92f
-            hovered -> 1.03f
-            else -> 1f
-        },
+        targetValue = if (pressed) 0.93f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val corner by animateDpAsState(

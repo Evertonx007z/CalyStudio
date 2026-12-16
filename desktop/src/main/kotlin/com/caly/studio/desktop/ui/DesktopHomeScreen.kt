@@ -312,11 +312,7 @@ private fun HeroExpressiveBanner(
     val hovered by interaction.collectIsHoveredAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.97f
-            hovered -> 1.012f
-            else -> 1f
-        },
+        targetValue = if (pressed) 0.97f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val corner by animateDpAsState(
@@ -424,11 +420,7 @@ private fun SecondaryExpressiveTile(
     val hovered by interaction.collectIsHoveredAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.97f
-            hovered -> 1.015f
-            else -> 1f
-        },
+        targetValue = if (pressed) 0.97f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val bg by animateColorAsState(
@@ -487,7 +479,7 @@ private fun QuickFormatPill(label: String, onClick: () -> Unit) {
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else if (hovered) 1.04f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val bg by animateColorAsState(
@@ -529,11 +521,7 @@ private fun ExpressiveProjectCard(
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.97f
-            hovered -> 1.02f
-            else -> 1f
-        },
+        targetValue = if (pressed) 0.97f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val borderColor by animateColorAsState(

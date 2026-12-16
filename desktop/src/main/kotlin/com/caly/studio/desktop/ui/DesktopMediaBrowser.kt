@@ -159,7 +159,7 @@ private fun ExpressiveRailButton(
     val hovered by interaction.collectIsHoveredAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.91f else if (hovered) 1.05f else 1f,
+        targetValue = if (pressed) 0.92f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val corner by animateDpAsState(
@@ -219,7 +219,7 @@ private fun MediaLibraryContent(
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else if (hovered) 1.018f else 1f,
+        targetValue = if (pressed) 0.97f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
 
@@ -333,7 +333,7 @@ private fun MediaBinTile(
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else if (hovered) 1.03f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
 
@@ -451,7 +451,7 @@ private fun TextPresetCard(preset: TextStylePreset, onClick: () -> Unit) {
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else if (hovered) 1.04f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = DesktopMotion.snappyPressSpring(prefs.motionPreference)
     )
     val previewAccent = when (preset) {
