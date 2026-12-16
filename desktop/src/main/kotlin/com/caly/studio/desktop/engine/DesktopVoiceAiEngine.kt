@@ -252,11 +252,11 @@ object DesktopVoiceAiEngine {
         val file = DesktopMediaProbe.resolveLocalFile(mediaUri)
         if (!file.exists()) throw IllegalStateException("Arquivo de mídia não encontrado")
         val proc = ProcessBuilder(
-            ffmpeg, "-v", "error",
+            ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
             "-i", file.absolutePath,
             "-vn", "-ac", "1", "-ar", TARGET_OUTPUT_SR.toString(),
             "-f", "f32le", "pipe:1"
-        ).start()
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
         val out = ByteArrayOutputStream()
         val buf = ByteArray(32 * 1024)
         proc.inputStream.use { input ->

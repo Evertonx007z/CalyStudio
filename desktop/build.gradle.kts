@@ -127,8 +127,27 @@ compose.desktop {
     }
 }
 
-tasks.register("buildWindowsInstaller") {
+val patchBundledMsvcRuntime = tasks.register("patchBundledMsvcRuntime") {
     dependsOn("createDistributable")
+    doLast {
+        if (!System.getProperty("os.name").lowercase().contains("win")) return@doLast
+        val runtimeBin = layout.buildDirectory.dir("compose/binaries/main/app/CalyStudio/runtime/bin").get().asFile
+        if (!runtimeBin.exists()) return@doLast
+        val sys32 = File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32")
+        val dlls = listOf("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+        for (dllName in dlls) {
+            val src = File(sys32, dllName)
+            val dst = File(runtimeBin, dllName)
+            if (src.exists()) {
+                src.copyTo(dst, overwrite = true)
+                logger.lifecycle("Updated bundled MSVC runtime DLL: ${dst.absolutePath}")
+            }
+        }
+    }
+}
+
+tasks.register("buildWindowsInstaller") {
+    dependsOn(patchBundledMsvcRuntime)
     doLast {
         val candidates = listOf(
             File(System.getenv("LOCALAPPDATA") ?: "", "Programs/Inno Setup 6/ISCC.exe"),
