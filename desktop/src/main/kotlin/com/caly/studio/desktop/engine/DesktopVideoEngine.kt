@@ -24,11 +24,12 @@ import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 import kotlin.concurrent.thread
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 class DesktopVideoEngine {
-    private val previewMaxWidth = 960
+    private val previewMaxEdge = 960
     private val frameBucketMs = 33L
 
     private val frameCache = Collections.synchronizedMap(
@@ -128,21 +129,25 @@ class DesktopVideoEngine {
 
         val localMs = (timelineMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val sourceMs = (clip.trimStartMs + (localMs * clip.speed).toLong())
-            .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
+            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
         val bucketMs = (sourceMs / frameBucketMs) * frameBucketMs
         val path = DesktopMediaProbe.resolveLocalFile(clip.mediaUri).absolutePath
         val cacheKey = "vid:$path:$bucketMs"
         frameCache[cacheKey]?.let { return@withContext it }
 
-        val targetW = min(previewMaxWidth, clip.width.coerceAtLeast(320)).let { (it / 2) * 2 }
-        val aspect = clip.height.coerceAtLeast(1).toFloat() / clip.width.coerceAtLeast(1).toFloat()
-        val targetH = ((targetW * aspect).roundToInt().coerceAtLeast(180) / 2) * 2
+        val srcW = clip.width.coerceAtLeast(160)
+        val srcH = clip.height.coerceAtLeast(160)
+        val longest = max(srcW, srcH)
+        val scale = min(1f, previewMaxEdge.toFloat() / longest.toFloat())
+        val targetW = ((srcW * scale).roundToInt().coerceAtLeast(128) / 2) * 2
+        val targetH = ((srcH * scale).roundToInt().coerceAtLeast(128) / 2) * 2
 
         val frame = if (streamingPlayback && clip.speed in 0.95f..1.05f) {
             readStreamedFrame(path, sourceMs, targetW, targetH, fps.coerceIn(15, 60))
         } else {
             stopVideoStream()
             decodeSingleFrameBgra(path, sourceMs, targetW, targetH)
+                ?: if (sourceMs > 0L) decodeSingleFrameBgra(path, 0L, targetW, targetH) else null
         }
         if (frame != null) {
             frameCache[cacheKey] = frame
@@ -172,12 +177,12 @@ class DesktopVideoEngine {
             val secStr = String.format(Locale.US, "%.3f", sourceMs / 1000.0)
             val proc = runCatching {
                 ProcessBuilder(
-                    ffmpeg, "-v", "error",
+                    ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
                     "-ss", secStr,
                     "-i", path,
                     "-vf", "scale=$w:$h,fps=$fps",
                     "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"
-                ).start()
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             }.getOrNull() ?: return null
             activeStreamProc = proc
             activeStreamPath = path
@@ -209,18 +214,20 @@ class DesktopVideoEngine {
         val secStr = String.format(Locale.US, "%.3f", sourceMs / 1000.0)
         return runCatching {
             val proc = ProcessBuilder(
-                ffmpeg, "-v", "error",
+                ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
                 "-ss", secStr,
                 "-i", path,
                 "-frames:v", "1",
                 "-vf", "scale=$w:$h",
                 "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"
-            ).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val frameBytes = w * h * 4
             val buf = ByteArray(frameBytes)
             val ok = readFully(proc.inputStream, buf)
             proc.destroyForcibly()
             if (ok) bgraToComposeBitmap(buf, w, h) else null
+        }.onFailure {
+            DesktopMediaProbe.logDiag("decodeSingleFrameBgra failed ($path): ${it.message}")
         }.getOrNull()
     }
 
@@ -346,11 +353,11 @@ class DesktopVideoEngine {
         if (!file.exists()) return null
         val decoded = runCatching {
             val proc = ProcessBuilder(
-                ffmpeg, "-v", "error",
+                ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
                 "-i", file.absolutePath,
                 "-vn", "-ac", "1", "-ar", "48000",
                 "-f", "s16le", "pipe:1"
-            ).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val out = ByteArrayOutputStream()
             val buf = ByteArray(32 * 1024)
             proc.inputStream.use { input ->

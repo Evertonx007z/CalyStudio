@@ -98,36 +98,118 @@ object DesktopExportEngine {
         val (outW, outH) = project.aspectRatio.resolveDimensions(settings.resolution.shortEdgePx)
         val totalFrames = ((totalMs / 1000.0) * fps).roundToInt().coerceAtLeast(1)
 
-        val videoEncoder = when (settings.codec) {
+        val primaryEncoder = when (settings.codec) {
             ExportCodec.H264 -> if (settings.preferHardware && hw.h264HwEncoder != null) hw.h264HwEncoder else "libx264"
             ExportCodec.HEVC -> if (settings.preferHardware && hw.hevcHwEncoder != null) hw.hevcHwEncoder else "libx265"
         }
-        val encoderLabel = when (videoEncoder) {
+        val softwareFallback = if (settings.codec == ExportCodec.HEVC) "libx265" else "libx264"
+        val encodersToTry = if (primaryEncoder != softwareFallback) {
+            listOf(primaryEncoder, softwareFallback)
+        } else {
+            listOf(primaryEncoder)
+        }
+
+        val tempAudioWav = File.createTempFile("caly_export_audio_", ".wav")
+        try {
+            onProgress(
+                DesktopExportProgress(
+                    isRunning = true,
+                    progress = 0.02f,
+                    currentFrame = 0,
+                    totalFrames = totalFrames,
+                    stageLabel = "Mixando trilhas de áudio...",
+                    encoderLabel = encoderDisplayName(primaryEncoder, settings.codec)
+                )
+            )
+            val hasAudio = mixProjectAudioToWav(project, totalMs, tempAudioWav, videoEngine)
+            outputFile.parentFile?.mkdirs()
+
+            var lastError: Throwable? = null
+            for (videoEncoder in encodersToTry) {
+                val encoderLabel = encoderDisplayName(videoEncoder, settings.codec)
+                val attemptResult = runCatching {
+                    runEncodePass(
+                        ffmpeg = ffmpeg,
+                        project = project,
+                        settings = settings,
+                        outputFile = outputFile,
+                        videoEngine = videoEngine,
+                        tempAudioWav = tempAudioWav,
+                        hasAudio = hasAudio,
+                        outW = outW,
+                        outH = outH,
+                        fps = fps,
+                        totalFrames = totalFrames,
+                        videoEncoder = videoEncoder,
+                        encoderLabel = encoderLabel,
+                        onProgress = onProgress
+                    )
+                }
+                if (attemptResult.isSuccess && outputFile.exists() && outputFile.length() > 1024L) {
+                    onProgress(
+                        DesktopExportProgress(
+                            isRunning = false,
+                            progress = 1f,
+                            currentFrame = totalFrames,
+                            totalFrames = totalFrames,
+                            stageLabel = "Exportação concluída!",
+                            encoderLabel = encoderLabel,
+                            outputFile = outputFile
+                        )
+                    )
+                    return@withContext outputFile
+                }
+                lastError = attemptResult.exceptionOrNull()
+                    ?: IllegalStateException("Arquivo exportado vazio com $encoderLabel")
+                if (videoEncoder != encodersToTry.last()) {
+                    onProgress(
+                        DesktopExportProgress(
+                            isRunning = true,
+                            progress = 0.04f,
+                            currentFrame = 0,
+                            totalFrames = totalFrames,
+                            stageLabel = "Alternando para codificador de compatibilidade...",
+                            encoderLabel = encoderDisplayName(softwareFallback, settings.codec)
+                        )
+                    )
+                }
+            }
+            throw lastError ?: IllegalStateException("Falha ao exportar vídeo")
+        } finally {
+            runCatching { tempAudioWav.delete() }
+        }
+    }
+
+    private fun encoderDisplayName(videoEncoder: String, codec: ExportCodec): String {
+        return when (videoEncoder) {
             "h264_nvenc", "hevc_nvenc" -> "NVIDIA NVENC"
             "h264_amf", "hevc_amf" -> "AMD AMF"
             "h264_qsv", "hevc_qsv" -> "Intel QuickSync"
             "h264_videotoolbox", "hevc_videotoolbox" -> "Apple VideoToolbox"
-            else -> if (settings.codec == ExportCodec.HEVC) "CPU x265" else "CPU x264"
+            else -> if (codec == ExportCodec.HEVC) "CPU x265" else "CPU x264"
         }
+    }
 
-        onProgress(
-            DesktopExportProgress(
-                isRunning = true,
-                progress = 0.02f,
-                currentFrame = 0,
-                totalFrames = totalFrames,
-                stageLabel = "Mixando trilhas de áudio...",
-                encoderLabel = encoderLabel
-            )
-        )
-
-        val tempAudioWav = File.createTempFile("caly_export_audio_", ".wav")
-        val hasAudio = mixProjectAudioToWav(project, totalMs, tempAudioWav, videoEngine)
-
-        outputFile.parentFile?.mkdirs()
-
+    private suspend fun runEncodePass(
+        ffmpeg: String,
+        project: CalyProject,
+        settings: ExportSettings,
+        outputFile: File,
+        videoEngine: DesktopVideoEngine,
+        tempAudioWav: File,
+        hasAudio: Boolean,
+        outW: Int,
+        outH: Int,
+        fps: Int,
+        totalFrames: Int,
+        videoEncoder: String,
+        encoderLabel: String,
+        onProgress: (DesktopExportProgress) -> Unit
+    ) {
         val cmd = buildList {
             add(ffmpeg)
+            add("-nostdin")
+            add("-hide_banner")
             add("-y")
             add("-v"); add("error")
             add("-f"); add("rawvideo")
@@ -153,7 +235,10 @@ object DesktopExportEngine {
             add(outputFile.absolutePath)
         }
 
-        val encoderProc = ProcessBuilder(cmd).redirectErrorStream(false).start()
+        val encoderProc = ProcessBuilder(cmd)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectErrorStream(false)
+            .start()
         val stderrCollector = StringBuilder()
         val stderrReader = Thread {
             runCatching {
@@ -214,12 +299,17 @@ object DesktopExportEngine {
                         val sourceMs = (clip.trimStartMs + (localMs * clip.speed).toLong())
                             .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
                         val reader = activeReaders.getOrPut(clip.id) {
+                            val srcW = if (clip.width > 0) clip.width else outW
+                            val srcH = if (clip.height > 0) clip.height else outH
+                            val fitR = min(outW.toFloat() / srcW.toFloat(), outH.toFloat() / srcH.toFloat()).coerceAtMost(1f)
+                            val decW = ((srcW * fitR).roundToInt().coerceAtLeast(64) / 2) * 2
+                            val decH = ((srcH * fitR).roundToInt().coerceAtLeast(64) / 2) * 2
                             VideoFrameReader(
                                 ffmpeg = ffmpeg,
                                 path = DesktopMediaProbe.resolveLocalFile(clip.mediaUri).absolutePath,
                                 startSourceMs = clip.trimStartMs,
-                                width = outW,
-                                height = outH,
+                                width = decW,
+                                height = decH,
                                 fps = fps,
                                 speed = clip.speed
                             )
@@ -259,25 +349,11 @@ object DesktopExportEngine {
             if (exitCode != 0) {
                 throw IllegalStateException("FFmpeg encerrou com código $exitCode: ${stderrCollector.toString().take(320)}")
             }
-
-            onProgress(
-                DesktopExportProgress(
-                    isRunning = false,
-                    progress = 1f,
-                    currentFrame = totalFrames,
-                    totalFrames = totalFrames,
-                    stageLabel = "Exportação concluída!",
-                    encoderLabel = encoderLabel,
-                    outputFile = outputFile
-                )
-            )
-            outputFile
         } finally {
             activeReaders.values.forEach { it.close() }
             imageCache.values.forEach { runCatching { it.close() } }
             runCatching { bitmap.close() }
             runCatching { encoderProc.destroyForcibly() }
-            runCatching { tempAudioWav.delete() }
         }
     }
 
@@ -426,38 +502,43 @@ object DesktopExportEngine {
         private val input: InputStream
         private val frameBuf = ByteArray(width * height * 4)
         private val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL)
+        private var lastFrameBytes: ByteArray? = null
         private var ended = false
 
         init {
             val secStr = String.format(Locale.US, "%.3f", startSourceMs / 1000.0)
             val vf = if (speed in 0.99f..1.01f) {
-                "scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black,fps=$fps"
+                "scale=$width:$height,fps=$fps"
             } else {
                 val ptsFactor = String.format(Locale.US, "%.4f", 1.0 / speed.coerceIn(0.25f, 4f))
-                "setpts=$ptsFactor*PTS,scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black,fps=$fps"
+                "setpts=$ptsFactor*PTS,scale=$width:$height,fps=$fps"
             }
             proc = ProcessBuilder(
-                ffmpeg, "-v", "error",
+                ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
                 "-ss", secStr,
                 "-i", path,
                 "-vf", vf,
                 "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"
-            ).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             input = proc.inputStream
         }
 
         fun readFrameAt(sourceMs: Long): SkiaImage? {
-            if (ended) return null
+            if (ended) {
+                return lastFrameBytes?.let { SkiaImage.makeRaster(info, it, width * 4) }
+            }
             var off = 0
             while (off < frameBuf.size) {
                 val read = input.read(frameBuf, off, frameBuf.size - off)
                 if (read <= 0) {
                     ended = true
-                    return null
+                    return lastFrameBytes?.let { SkiaImage.makeRaster(info, it, width * 4) }
                 }
                 off += read
             }
-            return SkiaImage.makeRaster(info, frameBuf.copyOf(), width * 4)
+            val copy = frameBuf.copyOf()
+            lastFrameBytes = copy
+            return SkiaImage.makeRaster(info, copy, width * 4)
         }
 
         fun close() {

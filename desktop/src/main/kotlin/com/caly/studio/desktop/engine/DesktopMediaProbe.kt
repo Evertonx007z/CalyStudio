@@ -14,8 +14,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.UUID
 import javax.imageio.ImageIO
+import kotlin.math.abs
 
 data class DesktopHardwareCapabilities(
     val profile: HardwareProfile,
@@ -53,10 +55,12 @@ object DesktopHardwareDetector {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
         val totalRamMb = detectTotalRamMb()
         val ffmpeg = findExecutable("ffmpeg")
-        val ffprobe = findExecutable("ffprobe")
+        val ffprobe = findSiblingExecutable(ffmpeg, "ffprobe") ?: findExecutable("ffprobe")
         val encodersOutput = if (ffmpeg != null) {
             runCatching {
-                val p = ProcessBuilder(ffmpeg, "-hide_banner", "-encoders").redirectErrorStream(true).start()
+                val p = ProcessBuilder(ffmpeg, "-nostdin", "-hide_banner", "-encoders")
+                    .redirectErrorStream(true)
+                    .start()
                 p.inputStream.bufferedReader().readText().also { p.waitFor() }
             }.getOrDefault("")
         } else {
@@ -101,7 +105,7 @@ object DesktopHardwareDetector {
         if (ffmpeg == null) return false
         return runCatching {
             val p = ProcessBuilder(
-                ffmpeg, "-hide_banner", "-loglevel", "error",
+                ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
                 "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"
             ).redirectErrorStream(true).start()
@@ -121,18 +125,57 @@ object DesktopHardwareDetector {
         }
     }
 
+    private fun resolveRealPath(file: File): String = runCatching {
+        file.toPath().toRealPath().toFile().absolutePath
+    }.getOrElse { file.absolutePath }
+
+    private fun findSiblingExecutable(siblingPath: String?, name: String): String? {
+        if (siblingPath == null) return null
+        val isWin = System.getProperty("os.name").lowercase().contains("win")
+        val exeName = if (isWin && !name.endsWith(".exe")) "$name.exe" else name
+        val parent = File(siblingPath).parentFile ?: return null
+        val candidate = File(parent, exeName)
+        return if (candidate.exists()) resolveRealPath(candidate) else null
+    }
+
     fun findExecutable(name: String): String? {
         val isWin = System.getProperty("os.name").lowercase().contains("win")
         val exeName = if (isWin && !name.endsWith(".exe")) "$name.exe" else name
-        val pathDirs = System.getenv("PATH")?.split(File.pathSeparator).orEmpty()
-        for (dir in pathDirs) {
-            val candidate = File(dir, exeName)
-            if (candidate.exists() && candidate.canExecute()) return candidate.absolutePath
-        }
-        val winGet = File(System.getProperty("user.home"), "AppData/Local/Microsoft/WinGet/Links/$exeName")
-        if (winGet.exists()) return winGet.absolutePath
+
         val localBin = File(DesktopPaths.rootDir, "bin/$exeName")
-        if (localBin.exists()) return localBin.absolutePath
+        if (localBin.exists()) return resolveRealPath(localBin)
+
+        if (isWin) {
+            val userHome = System.getProperty("user.home")
+            val wingetPkgs = File(userHome, "AppData/Local/Microsoft/WinGet/Packages")
+            if (wingetPkgs.isDirectory) {
+                val foundInPkg = wingetPkgs.listFiles()
+                    ?.filter { it.isDirectory && it.name.contains("ffmpeg", ignoreCase = true) }
+                    ?.asSequence()
+                    ?.flatMap { it.walkTopDown().maxDepth(4) }
+                    ?.firstOrNull { it.isFile && it.name.equals(exeName, ignoreCase = true) }
+                if (foundInPkg != null) return resolveRealPath(foundInPkg)
+            }
+            val winGetLink = File(userHome, "AppData/Local/Microsoft/WinGet/Links/$exeName")
+            if (winGetLink.exists()) return resolveRealPath(winGetLink)
+        }
+
+        val pathDirs = System.getenv("PATH")?.split(File.pathSeparator).orEmpty()
+        for (rawDir in pathDirs) {
+            val dir = rawDir.trim().trim('"')
+            if (dir.isEmpty()) continue
+            val candidate = File(dir, exeName)
+            if (candidate.exists()) return resolveRealPath(candidate)
+        }
+
+        if (isWin) {
+            val common = listOf(
+                File("C:/ffmpeg/bin/$exeName"),
+                File("C:/Program Files/ffmpeg/bin/$exeName"),
+                File(System.getProperty("user.home"), "scoop/shims/$exeName")
+            )
+            common.firstOrNull { it.exists() }?.let { return resolveRealPath(it) }
+        }
         return null
     }
 }
@@ -184,49 +227,90 @@ object DesktopMediaProbe {
             )
         }
 
-        val ffprobe = DesktopHardwareDetector.detect().ffprobePath
-        var durationMs = 4_000L
-        var width = 1920
-        var height = 1080
+        val hw = DesktopHardwareDetector.detect()
+        val ffprobe = hw.ffprobePath
+        val ffmpeg = hw.ffmpegPath
+        var durationMs = 0L
+        var width = 0
+        var height = 0
+        var rotation = 0
 
         if (ffprobe != null && file.exists()) {
             runCatching {
                 val proc = ProcessBuilder(
                     ffprobe, "-v", "error",
-                    "-show_entries", "format=duration:stream=codec_type,width,height",
+                    "-show_entries", "format=duration:stream=codec_type,width,height:stream_side_data=rotation",
                     "-of", "default=noprint_wrappers=1",
                     file.absolutePath
                 ).redirectErrorStream(true).start()
                 val text = proc.inputStream.bufferedReader().readText()
                 proc.waitFor()
-                for (line in text.lines()) {
+                var inVideoStream = false
+                for (rawLine in text.lines()) {
+                    val line = rawLine.trim()
                     when {
+                        line.startsWith("codec_type=") -> {
+                            inVideoStream = line.substringAfter('=') == "video"
+                        }
                         line.startsWith("duration=") -> {
                             val sec = line.substringAfter('=').trim().toDoubleOrNull()
                             if (sec != null && sec > 0.05) {
                                 durationMs = (sec * 1000.0).toLong().coerceAtLeast(300L)
                             }
                         }
-                        line.startsWith("width=") -> {
+                        inVideoStream && line.startsWith("width=") -> {
                             val v = line.substringAfter('=').trim().toIntOrNull()
                             if (v != null && v > 0) width = v
                         }
-                        line.startsWith("height=") -> {
+                        inVideoStream && line.startsWith("height=") -> {
                             val v = line.substringAfter('=').trim().toIntOrNull()
                             if (v != null && v > 0) height = v
                         }
+                        inVideoStream && line.startsWith("rotation=") -> {
+                            val r = line.substringAfter('=').trim().toIntOrNull()
+                            if (r != null) rotation = r
+                        }
                     }
                 }
-            }
+            }.onFailure { logDiag("ffprobe failed for ${file.name}: ${it.message}") }
+        }
+
+        if ((durationMs <= 0L || width <= 0 || height <= 0) && ffmpeg != null && file.exists()) {
+            runCatching {
+                val proc = ProcessBuilder(ffmpeg, "-nostdin", "-hide_banner", "-i", file.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                val text = proc.inputStream.bufferedReader().readText()
+                proc.waitFor()
+                val durMatch = Regex("""Duration:\s*(\d+):(\d+):(\d+)\.(\d+)""").find(text)
+                if (durMatch != null && durationMs <= 0L) {
+                    val hh = durMatch.groupValues[1].toLong()
+                    val mm = durMatch.groupValues[2].toLong()
+                    val ss = durMatch.groupValues[3].toLong()
+                    val frac = durMatch.groupValues[4].padEnd(3, '0').take(3).toLong()
+                    durationMs = ((hh * 3600L + mm * 60L + ss) * 1000L + frac).coerceAtLeast(300L)
+                }
+                val dimMatch = Regex("""Video:.*?,\s*(\d{2,5})x(\d{2,5})""").find(text)
+                if (dimMatch != null && (width <= 0 || height <= 0)) {
+                    width = dimMatch.groupValues[1].toIntOrNull() ?: 1920
+                    height = dimMatch.groupValues[2].toIntOrNull() ?: 1080
+                }
+            }.onFailure { logDiag("ffmpeg fallback probe failed for ${file.name}: ${it.message}") }
+        }
+
+        if (abs(rotation) == 90 || abs(rotation) == 270) {
+            val tmp = width
+            width = height
+            height = tmp
         }
 
         DesktopProbedMedia(
             path = file.absolutePath,
             displayName = file.name,
             kind = kind,
-            durationMs = durationMs,
-            width = width,
-            height = height
+            durationMs = if (durationMs > 0L) durationMs else 4_000L,
+            width = if (width > 0) width else 1920,
+            height = if (height > 0) height else 1080
         )
     }
 
@@ -249,11 +333,11 @@ object DesktopMediaProbe {
         if (!file.exists()) return@withContext FloatArray(0)
         runCatching {
             val proc = ProcessBuilder(
-                ffmpeg, "-v", "error",
+                ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
                 "-i", file.absolutePath,
                 "-vn", "-ac", "1", "-ar", "8000",
                 "-f", "s16le", "pipe:1"
-            ).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var totalBytes = 0
@@ -295,16 +379,16 @@ object DesktopMediaProbe {
         val stepMs = spanMs / count.coerceAtLeast(1)
         val thumbs = mutableListOf<ImageBitmap>()
         for (i in 0 until count) {
-            val sampleSec = (trimStartMs + stepMs * i + stepMs / 2) / 1000.0
+            val sampleSec = (trimStartMs + stepMs * i + stepMs / 3) / 1000.0
             val bytes = runCatching {
                 val proc = ProcessBuilder(
-                    ffmpeg, "-v", "error",
-                    "-ss", String.format(java.util.Locale.US, "%.3f", sampleSec),
+                    ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
+                    "-ss", String.format(Locale.US, "%.3f", sampleSec),
                     "-i", file.absolutePath,
                     "-frames:v", "1",
-                    "-vf", "scale=160:-2",
+                    "-vf", "scale=180:-2",
                     "-f", "image2pipe", "-vcodec", "png", "pipe:1"
-                ).start()
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
                 val raw = proc.inputStream.readBytes()
                 proc.waitFor()
                 raw
@@ -321,4 +405,11 @@ object DesktopMediaProbe {
         if (!file.exists()) return null
         SkiaImage.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
     }.getOrNull()
+
+    fun logDiag(msg: String) {
+        runCatching {
+            val f = File(DesktopPaths.rootDir, "media_diag.log")
+            f.appendText("[${System.currentTimeMillis()}] $msg\n")
+        }
+    }
 }
