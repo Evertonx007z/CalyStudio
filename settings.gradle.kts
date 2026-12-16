@@ -23,6 +23,7 @@ dependencyResolutionManagement {
 rootProject.name = "CalyStudio"
 
 include(":app")
+include(":desktop")
 include(":core:model")
 include(":core:timeline")
 include(":core:designsystem")
