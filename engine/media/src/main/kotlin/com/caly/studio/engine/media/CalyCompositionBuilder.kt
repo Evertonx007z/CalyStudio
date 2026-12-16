@@ -1,5 +1,6 @@
 package com.caly.studio.engine.media
 
+import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Effect
@@ -9,6 +10,7 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -23,7 +25,7 @@ import kotlin.math.abs
 
 @UnstableApi
 object CalyCompositionBuilder {
-    fun buildExportComposition(project: CalyProject): Composition? {
+    fun buildExportComposition(context: Context, project: CalyProject): Composition? {
         val videoTrack = project.tracks.firstOrNull {
             it.type == TrackType.VIDEO && it.isVisible && it.clips.isNotEmpty()
         } ?: project.tracks.firstOrNull {
@@ -39,8 +41,17 @@ object CalyCompositionBuilder {
             !it.isMuted && !hasActiveEnhancedVoice(it) && (it.volume > 0.01f || it.hasVolumeKeyframes) && it.kind != MediaKind.IMAGE
         }
         val videoItems = sortedVideoClips.map { clip ->
+            val resolvedClip = if (clip.kind == MediaKind.IMAGE && hasActiveEnhancedImage(clip)) {
+                clip.copy(
+                    mediaUri = Uri.fromFile(File(clip.imageConfig.enhancedImagePath!!)).toString(),
+                    width = clip.imageConfig.outputWidth.takeIf { it > 0 } ?: clip.width,
+                    height = clip.imageConfig.outputHeight.takeIf { it > 0 } ?: clip.height
+                )
+            } else {
+                clip
+            }
             buildEditedMediaItem(
-                clip = clip,
+                clip = resolvedClip,
                 sequenceHasAudio = videoTrackHasAudio,
                 clipAudioMuted = videoTrack.isMuted || clip.isMuted || hasActiveEnhancedVoice(clip) || (clip.volume <= 0.01f && !clip.hasVolumeKeyframes),
                 project = project,
@@ -114,6 +125,12 @@ object CalyCompositionBuilder {
                 }
             }
 
+        val activeOverlayImages = project.tracks
+            .filter { it.id != videoTrack.id && it.type == TrackType.OVERLAY && it.isVisible && it.clips.isNotEmpty() }
+            .flatMap { it.clips }
+            .filter { it.kind == MediaKind.IMAGE }
+            .sortedBy { it.startPositionMs }
+
         val activeTextClips = project.tracks
             .filter { it.type == TrackType.TEXT && it.isVisible && it.clips.isNotEmpty() }
             .flatMap { it.clips }
@@ -121,7 +138,7 @@ object CalyCompositionBuilder {
             .sortedBy { it.startPositionMs }
 
         val (outW, outH) = project.aspectRatio.resolveDimensions(targetShortEdge)
-        val hasAnyGlEffects = activeTextClips.isNotEmpty() || sortedVideoClips.any { clip ->
+        val hasAnyGlEffects = activeOverlayImages.isNotEmpty() || activeTextClips.isNotEmpty() || sortedVideoClips.any { clip ->
             clip.kind == MediaKind.IMAGE ||
                 clip.width != outW ||
                 clip.height != outH ||
@@ -132,13 +149,24 @@ object CalyCompositionBuilder {
         }
 
         val compositionBuilder = Composition.Builder(sequences)
+        val overlays = mutableListOf<TextureOverlay>()
+        if (activeOverlayImages.isNotEmpty()) {
+            overlays += CalyImageOverlay(
+                context = context,
+                imageClips = activeOverlayImages,
+                outWidth = outW,
+                outHeight = outH
+            )
+        }
         if (activeTextClips.isNotEmpty()) {
-            val textOverlay = CalyTextOverlay(
+            overlays += CalyTextOverlay(
                 textClips = activeTextClips,
                 outWidth = outW,
                 outHeight = outH
             )
-            compositionBuilder.setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(textOverlay)))))
+        }
+        if (overlays.isNotEmpty()) {
+            compositionBuilder.setEffects(Effects(emptyList(), listOf(OverlayEffect(overlays))))
         }
         if (hasAnyGlEffects) {
             compositionBuilder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
@@ -234,5 +262,12 @@ object CalyCompositionBuilder {
         if (!cfg.voiceEnhanceEnabled || cfg.voiceEnhanceBypassCompare) return false
         val path = cfg.enhancedAudioPath ?: return false
         return File(path).let { it.exists() && it.length() > 44L }
+    }
+
+    private fun hasActiveEnhancedImage(clip: Clip): Boolean {
+        val cfg = clip.imageConfig
+        if (!cfg.enhanceEnabled || cfg.bypassCompare) return false
+        val path = cfg.enhancedImagePath ?: return false
+        return File(path).let { it.exists() && it.length() > 128L }
     }
 }

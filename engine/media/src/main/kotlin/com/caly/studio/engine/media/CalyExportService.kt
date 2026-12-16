@@ -137,7 +137,7 @@ class CalyExportService : Service() {
     }
 
     private fun startHardwareExport(project: CalyProject) {
-        val composition = CalyCompositionBuilder.buildExportComposition(project)
+        val composition = CalyCompositionBuilder.buildExportComposition(this, project)
         if (composition == null) {
             ExportStateBus.emit(ExportUiState.Failed("Adicione pelo menos um vídeo ou imagem antes de exportar."))
             stopSelf()
