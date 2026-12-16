@@ -122,6 +122,11 @@ private enum class VoiceAiPanelMode {
     READY
 }
 
+private enum class VoiceReadySubTab {
+    COMPARE,
+    CONFIG
+}
+
 private object StudioChimePlayer {
     private const val SAMPLE_RATE = 44_100
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -230,6 +235,9 @@ internal fun VoiceAiInspectorBody(
         !cfg.enhancedAudioPath.isNullOrBlank() &&
         File(cfg.enhancedAudioPath!!).exists()
     val modelChangedSinceProcess = hasProcessedAudio && selectedModel != cfg.voiceEnhanceModel
+    var readySubTab by remember(clip.id, hasProcessedAudio) {
+        mutableStateOf(VoiceReadySubTab.COMPARE)
+    }
 
     val panelMode = when {
         isProcessingThisClip -> VoiceAiPanelMode.PROCESSING
@@ -257,16 +265,16 @@ internal fun VoiceAiInspectorBody(
                     model = voiceAiProgress.model,
                     preset = cfg.voiceEnhancePreset,
                     hapticEnabled = prefs.hapticFeedbackEnabled,
-                    onFinished = onDismissVoiceAiStatus
+                    onFinished = {
+                        readySubTab = VoiceReadySubTab.COMPARE
+                        onDismissVoiceAiStatus()
+                    }
                 )
             }
             VoiceAiPanelMode.READY -> {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 400.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (isFailed) {
                         Surface(
@@ -308,133 +316,298 @@ internal fun VoiceAiInspectorBody(
                     }
 
                     if (hasProcessedAudio) {
-                        VoiceAiCompletedHeroCard(
-                            model = cfg.voiceEnhanceModel,
-                            preset = cfg.voiceEnhancePreset,
-                            strength = cfg.voiceEnhanceStrength,
-                            showingClean = !cfg.voiceEnhanceBypassCompare,
-                            modelChangedSinceProcess = modelChangedSinceProcess,
-                            pendingModel = selectedModel,
-                            onSelectCleanMode = { wantClean ->
-                                if (wantClean == cfg.voiceEnhanceBypassCompare) {
-                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleBeforeAfter()
-                                }
-                            },
-                            onStrengthChange = { v -> onRemasterVoice(cfg.voiceEnhancePreset, v, false) },
-                            onStrengthFinished = { onRemasterVoice(cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength, true) },
-                            onReprocess = {
-                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
-                            },
-                            onDisable = {
-                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onDisableVoiceEnhance()
-                            }
-                        )
-                    }
-
-                    VoiceSectionHeader(
-                        title = "MODELO DE IA",
-                        badge = "ONNX Offline"
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        VoiceModelBentoCard(
-                            title = "GTCRN",
-                            specTag = "16 kHz",
-                            subtitle = "Leve - qualquer celular",
-                            sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
-                            downloaded = isFastDownloaded,
-                            selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
-                            onClick = {
-                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                selectedModel = VoiceEnhanceModel.STUDIO_FAST
-                            },
-                            onDeleteModel = if (isFastDownloaded) {
-                                {
-                                    onDeleteModel(VoiceEnhanceModel.STUDIO_FAST)
-                                    modelCheckNonce++
-                                }
-                            } else null,
-                            modifier = Modifier.weight(1f)
-                        )
-                        VoiceModelBentoCard(
-                            title = "MossFormer2",
-                            specTag = "48 kHz",
-                            subtitle = "Isola vozes e animais",
-                            sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
-                            downloaded = isUltraDownloaded,
-                            selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
-                            onClick = {
-                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                selectedModel = VoiceEnhanceModel.ULTRA_48K
-                            },
-                            onDeleteModel = if (isUltraDownloaded) {
-                                {
-                                    onDeleteModel(VoiceEnhanceModel.ULTRA_48K)
-                                    modelCheckNonce++
-                                }
-                            } else null,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    AnimatedVisibility(visible = selectedModel == VoiceEnhanceModel.ULTRA_48K) {
-                        UltraRamCompatibilityBanner(totalRamMb = hardwareProfile?.totalRamMb ?: 0L)
-                    }
-
-                    VoicePresetBentoSection(
-                        selected = cfg.voiceEnhancePreset,
-                        onSelect = { nextPreset ->
-                            if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRemasterVoice(nextPreset, cfg.voiceEnhanceStrength, true)
-                        }
-                    )
-
-                    if (!hasProcessedAudio) {
-                        val needsDownload = when (selectedModel) {
-                            VoiceEnhanceModel.STUDIO_FAST -> !isFastDownloaded
-                            VoiceEnhanceModel.ULTRA_48K -> !isUltraDownloaded
-                        }
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable {
-                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
-                                }
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (needsDownload) Icons.Rounded.Download else Icons.Rounded.AutoFixHigh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = if (needsDownload) {
-                                        "Baixar ${selectedModel.label} e Limpar Voz"
-                                    } else {
-                                        "Limpar Voz com ${selectedModel.label}"
+                                VoiceAbSegmentPill(
+                                    label = "Comparar",
+                                    icon = Icons.Rounded.Verified,
+                                    selected = readySubTab == VoiceReadySubTab.COMPARE,
+                                    onClick = {
+                                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        readySubTab = VoiceReadySubTab.COMPARE
                                     },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    modifier = Modifier.weight(1f)
                                 )
+                                VoiceAbSegmentPill(
+                                    label = "Modelo & Presets",
+                                    icon = Icons.Rounded.AutoFixHigh,
+                                    selected = readySubTab == VoiceReadySubTab.CONFIG,
+                                    onClick = {
+                                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        readySubTab = VoiceReadySubTab.CONFIG
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        AnimatedContent(
+                            targetState = readySubTab,
+                            transitionSpec = {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(130))
+                            },
+                            label = "voiceReadySubTab"
+                        ) { tab ->
+                            when (tab) {
+                                VoiceReadySubTab.COMPARE -> {
+                                    VoiceAiCompletedHeroCard(
+                                        model = cfg.voiceEnhanceModel,
+                                        preset = cfg.voiceEnhancePreset,
+                                        strength = cfg.voiceEnhanceStrength,
+                                        showingClean = !cfg.voiceEnhanceBypassCompare,
+                                        onSelectCleanMode = { wantClean ->
+                                            if (wantClean == cfg.voiceEnhanceBypassCompare) {
+                                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleBeforeAfter()
+                                            }
+                                        },
+                                        onStrengthChange = { v -> onRemasterVoice(cfg.voiceEnhancePreset, v, false) },
+                                        onStrengthFinished = { onRemasterVoice(cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength, true) },
+                                        onDisable = {
+                                            if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDisableVoiceEnhance()
+                                        }
+                                    )
+                                }
+                                VoiceReadySubTab.CONFIG -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 250.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                                    ) {
+                                        VoiceSectionHeader(
+                                            title = "MODELO DE IA",
+                                            badge = "ONNX Offline"
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            VoiceModelBentoCard(
+                                                title = "GTCRN",
+                                                specTag = "16 kHz",
+                                                subtitle = "Leve - qualquer celular",
+                                                sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
+                                                downloaded = isFastDownloaded,
+                                                selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
+                                                onClick = {
+                                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedModel = VoiceEnhanceModel.STUDIO_FAST
+                                                },
+                                                onDeleteModel = if (isFastDownloaded) {
+                                                    {
+                                                        onDeleteModel(VoiceEnhanceModel.STUDIO_FAST)
+                                                        modelCheckNonce++
+                                                    }
+                                                } else null,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            VoiceModelBentoCard(
+                                                title = "MossFormer2",
+                                                specTag = "48 kHz",
+                                                subtitle = "Isola vozes e animais",
+                                                sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
+                                                downloaded = isUltraDownloaded,
+                                                selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
+                                                onClick = {
+                                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedModel = VoiceEnhanceModel.ULTRA_48K
+                                                },
+                                                onDeleteModel = if (isUltraDownloaded) {
+                                                    {
+                                                        onDeleteModel(VoiceEnhanceModel.ULTRA_48K)
+                                                        modelCheckNonce++
+                                                    }
+                                                } else null,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+
+                                        AnimatedVisibility(visible = selectedModel == VoiceEnhanceModel.ULTRA_48K) {
+                                            UltraRamCompatibilityBanner(totalRamMb = hardwareProfile?.totalRamMb ?: 0L)
+                                        }
+
+                                        VoicePresetBentoSection(
+                                            selected = cfg.voiceEnhancePreset,
+                                            onSelect = { nextPreset ->
+                                                if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onRemasterVoice(nextPreset, cfg.voiceEnhanceStrength, true)
+                                            }
+                                        )
+
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = if (modelChangedSinceProcess) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(44.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .clickable {
+                                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxSize(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (modelChangedSinceProcess) Icons.Rounded.AutoFixHigh else Icons.Rounded.Refresh,
+                                                    contentDescription = null,
+                                                    tint = if (modelChangedSinceProcess) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                                Spacer(Modifier.width(7.dp))
+                                                Text(
+                                                    text = if (modelChangedSinceProcess) {
+                                                        "Aplicar ${selectedModel.label}"
+                                                    } else {
+                                                        "Reprocessar com ${selectedModel.label}"
+                                                    },
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (modelChangedSinceProcess) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 285.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            VoiceSectionHeader(
+                                title = "MODELO DE IA",
+                                badge = "ONNX Offline"
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                VoiceModelBentoCard(
+                                    title = "GTCRN",
+                                    specTag = "16 kHz",
+                                    subtitle = "Leve - qualquer celular",
+                                    sizeBadge = if (isFastDownloaded) "Pronto" else "1.4 MB",
+                                    downloaded = isFastDownloaded,
+                                    selected = selectedModel == VoiceEnhanceModel.STUDIO_FAST,
+                                    onClick = {
+                                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedModel = VoiceEnhanceModel.STUDIO_FAST
+                                    },
+                                    onDeleteModel = if (isFastDownloaded) {
+                                        {
+                                            onDeleteModel(VoiceEnhanceModel.STUDIO_FAST)
+                                            modelCheckNonce++
+                                        }
+                                    } else null,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                VoiceModelBentoCard(
+                                    title = "MossFormer2",
+                                    specTag = "48 kHz",
+                                    subtitle = "Isola vozes e animais",
+                                    sizeBadge = if (isUltraDownloaded) "Pronto" else "94 MB",
+                                    downloaded = isUltraDownloaded,
+                                    selected = selectedModel == VoiceEnhanceModel.ULTRA_48K,
+                                    onClick = {
+                                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedModel = VoiceEnhanceModel.ULTRA_48K
+                                    },
+                                    onDeleteModel = if (isUltraDownloaded) {
+                                        {
+                                            onDeleteModel(VoiceEnhanceModel.ULTRA_48K)
+                                            modelCheckNonce++
+                                        }
+                                    } else null,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = selectedModel == VoiceEnhanceModel.ULTRA_48K) {
+                                UltraRamCompatibilityBanner(totalRamMb = hardwareProfile?.totalRamMb ?: 0L)
+                            }
+
+                            VoicePresetBentoSection(
+                                selected = cfg.voiceEnhancePreset,
+                                onSelect = { nextPreset ->
+                                    if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRemasterVoice(nextPreset, cfg.voiceEnhanceStrength, true)
+                                }
+                            )
+
+                            val needsDownload = when (selectedModel) {
+                                VoiceEnhanceModel.STUDIO_FAST -> !isFastDownloaded
+                                VoiceEnhanceModel.ULTRA_48K -> !isUltraDownloaded
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onRunVoiceEnhance(selectedModel, cfg.voiceEnhancePreset, cfg.voiceEnhanceStrength)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (needsDownload) Icons.Rounded.Download else Icons.Rounded.AutoFixHigh,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (needsDownload) {
+                                            "Baixar ${selectedModel.label} e Limpar Voz"
+                                        } else {
+                                            "Limpar Voz com ${selectedModel.label}"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -687,12 +860,9 @@ private fun VoiceAiCompletedHeroCard(
     preset: VoiceEnhancePreset,
     strength: Float,
     showingClean: Boolean,
-    modelChangedSinceProcess: Boolean,
-    pendingModel: VoiceEnhanceModel,
     onSelectCleanMode: (Boolean) -> Unit,
     onStrengthChange: (Float) -> Unit,
     onStrengthFinished: () -> Unit,
-    onReprocess: () -> Unit,
     onDisable: () -> Unit
 ) {
     val prefs = LocalStudioPreferences.current
@@ -818,48 +988,6 @@ private fun VoiceAiCompletedHeroCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (modelChangedSinceProcess) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
-                    },
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onReprocess)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = if (modelChangedSinceProcess) 9.dp else 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            tint = if (modelChangedSinceProcess) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            modifier = Modifier.size(15.dp)
-                        )
-                        if (modelChangedSinceProcess) {
-                            Text(
-                                text = "Usar ${pendingModel.label}",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
                 }
 
                 Box(

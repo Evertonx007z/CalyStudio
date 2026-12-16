@@ -277,61 +277,63 @@ fun ClipInspectorPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                when (tab) {
-                                    InspectorTab.SPEED -> onUpdateClip(true) { it.copy(speed = 1f) }
-                                    InspectorTab.KEYFRAMES -> onClearKeyframes(null)
-                                    InspectorTab.TRANSFORM -> onUpdateClip(true) { it.copy(transform = ClipTransform()) }
-                                    InspectorTab.COLOR -> onUpdateClip(true) { it.copy(colorGrade = ClipColorGrade()) }
-                                    InspectorTab.AUDIO -> onUpdateClip(true) { it.copy(volume = 1f, isMuted = false) }
-                                    InspectorTab.FADE -> onUpdateClip(true) {
-                                        it.copy(audioConfig = it.audioConfig.copy(fadeInMs = 0L, fadeOutMs = 0L, fadeCurve = FadeCurve.SMOOTH))
-                                    }
-                                    InspectorTab.PITCH_SPEED -> onUpdateClip(true) {
-                                        it.copy(speed = 1f, audioConfig = it.audioConfig.copy(pitchSemitones = 0f))
-                                    }
-                                    InspectorTab.AUDIO_EQ -> onUpdateClip(true) {
-                                        it.copy(audioConfig = it.audioConfig.copy(bassDb = 0f, midDb = 0f, trebleDb = 0f, pan = 0f, eqPreset = AudioEqPreset.FLAT))
-                                    }
-                                    InspectorTab.BEATS -> onClearBeats()
-                                    InspectorTab.VOICE_AI -> onDisableVoiceEnhance()
-                                    InspectorTab.TEXT_EDIT -> onUpdateClip(true) { c ->
-                                        val cur = c.textConfig ?: ClipTextConfig()
-                                        c.copy(textConfig = cur.copy(alignment = com.caly.studio.core.model.TextAlignment.CENTER, allCaps = false, italic = false))
-                                    }
-                                    InspectorTab.TEXT_PRESETS,
-                                    InspectorTab.TEXT_FONT,
-                                    InspectorTab.TEXT_STYLE -> onUpdateClip(true) { c ->
-                                        val keptText = c.textConfig?.text ?: "Seu texto"
-                                        c.copy(textConfig = ClipTextConfig(text = keptText))
-                                    }
-                                    InspectorTab.TEXT_ANIMATION -> onUpdateClip(true) { c ->
-                                        val cur = c.textConfig ?: ClipTextConfig()
-                                        c.copy(
-                                            textConfig = cur.copy(
-                                                inAnimation = com.caly.studio.core.model.TextAnimationType.NONE,
-                                                outAnimation = com.caly.studio.core.model.TextAnimationType.NONE,
-                                                loopAnimation = com.caly.studio.core.model.TextLoopAnimation.NONE
+                    if (tab != InspectorTab.VOICE_AI) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    when (tab) {
+                                        InspectorTab.SPEED -> onUpdateClip(true) { it.copy(speed = 1f) }
+                                        InspectorTab.KEYFRAMES -> onClearKeyframes(null)
+                                        InspectorTab.TRANSFORM -> onUpdateClip(true) { it.copy(transform = ClipTransform()) }
+                                        InspectorTab.COLOR -> onUpdateClip(true) { it.copy(colorGrade = ClipColorGrade()) }
+                                        InspectorTab.AUDIO -> onUpdateClip(true) { it.copy(volume = 1f, isMuted = false) }
+                                        InspectorTab.FADE -> onUpdateClip(true) {
+                                            it.copy(audioConfig = it.audioConfig.copy(fadeInMs = 0L, fadeOutMs = 0L, fadeCurve = FadeCurve.SMOOTH))
+                                        }
+                                        InspectorTab.PITCH_SPEED -> onUpdateClip(true) {
+                                            it.copy(speed = 1f, audioConfig = it.audioConfig.copy(pitchSemitones = 0f))
+                                        }
+                                        InspectorTab.AUDIO_EQ -> onUpdateClip(true) {
+                                            it.copy(audioConfig = it.audioConfig.copy(bassDb = 0f, midDb = 0f, trebleDb = 0f, pan = 0f, eqPreset = AudioEqPreset.FLAT))
+                                        }
+                                        InspectorTab.BEATS -> onClearBeats()
+                                        InspectorTab.VOICE_AI -> onDisableVoiceEnhance()
+                                        InspectorTab.TEXT_EDIT -> onUpdateClip(true) { c ->
+                                            val cur = c.textConfig ?: ClipTextConfig()
+                                            c.copy(textConfig = cur.copy(alignment = com.caly.studio.core.model.TextAlignment.CENTER, allCaps = false, italic = false))
+                                        }
+                                        InspectorTab.TEXT_PRESETS,
+                                        InspectorTab.TEXT_FONT,
+                                        InspectorTab.TEXT_STYLE -> onUpdateClip(true) { c ->
+                                            val keptText = c.textConfig?.text ?: "Seu texto"
+                                            c.copy(textConfig = ClipTextConfig(text = keptText))
+                                        }
+                                        InspectorTab.TEXT_ANIMATION -> onUpdateClip(true) { c ->
+                                            val cur = c.textConfig ?: ClipTextConfig()
+                                            c.copy(
+                                                textConfig = cur.copy(
+                                                    inAnimation = com.caly.studio.core.model.TextAnimationType.NONE,
+                                                    outAnimation = com.caly.studio.core.model.TextAnimationType.NONE,
+                                                    loopAnimation = com.caly.studio.core.model.TextLoopAnimation.NONE
+                                                )
                                             )
-                                        )
+                                        }
+                                        InspectorTab.NONE -> {}
                                     }
-                                    InspectorTab.NONE -> {}
                                 }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.editor_reset),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = stringResource(R.string.editor_reset),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
 
