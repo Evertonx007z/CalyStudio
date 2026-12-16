@@ -6,41 +6,44 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.util.Locale
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 
 object DesktopFilePicker {
-    fun pickMediaFiles(title: String = "Importar mídia"): List<File> {
-        val chooser = JFileChooser().apply {
-            dialogTitle = title
-            isMultiSelectionEnabled = true
-            fileFilter = FileNameExtensionFilter(
-                "Vídeos, Fotos e Áudios",
-                "mp4", "mov", "mkv", "webm", "avi", "m4v",
-                "png", "jpg", "jpeg", "webp", "bmp",
-                "mp3", "wav", "aac", "m4a", "flac", "ogg"
-            )
-        }
-        return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-            chooser.selectedFiles.toList()
+    fun pickMediaFiles(
+        parent: Frame? = null,
+        title: String = "Importar mídia",
+        audioOnly: Boolean = false
+    ): List<File> {
+        val pattern = if (audioOnly) {
+            "*.mp3;*.wav;*.aac;*.m4a;*.flac;*.ogg;*.opus"
         } else {
-            emptyList()
+            "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.m4a"
         }
+        val dialog = FileDialog(parent, title, FileDialog.LOAD).apply {
+            isMultipleMode = true
+            file = pattern
+            isVisible = true
+        }
+        val selected = dialog.files?.filter { it.exists() && it.isFile }.orEmpty()
+        if (selected.isNotEmpty()) return selected
+        val dir = dialog.directory ?: return emptyList()
+        val name = dialog.file ?: return emptyList()
+        val single = File(dir, name)
+        return if (single.exists() && single.isFile) listOf(single) else emptyList()
     }
 
-    fun pickCalyProjectToOpen(): File? {
-        val dialog = FileDialog(null as Frame?, "Abrir projeto CalyStudio (.caly)", FileDialog.LOAD).apply {
-            setFilenameFilter { _, name -> name.lowercase().endsWith(".caly") }
+    fun pickCalyProjectToOpen(parent: Frame? = null): File? {
+        val dialog = FileDialog(parent, "Abrir projeto CalyStudio (.caly)", FileDialog.LOAD).apply {
+            file = "*.caly"
             isVisible = true
         }
         val dir = dialog.directory ?: return null
         val file = dialog.file ?: return null
-        return File(dir, file)
+        return File(dir, file).takeIf { it.exists() }
     }
 
-    fun pickCalyProjectToSave(defaultName: String): File? {
+    fun pickCalyProjectToSave(defaultName: String, parent: Frame? = null): File? {
         val safe = defaultName.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "projeto" }
-        val dialog = FileDialog(null as Frame?, "Salvar projeto (.caly)", FileDialog.SAVE).apply {
+        val dialog = FileDialog(parent, "Salvar projeto (.caly)", FileDialog.SAVE).apply {
             file = if (safe.endsWith(".caly")) safe else "$safe.caly"
             isVisible = true
         }
@@ -50,22 +53,19 @@ object DesktopFilePicker {
         return if (out.extension.lowercase() == "caly") out else File("${out.absolutePath}.caly")
     }
 
-    fun pickCustomFontFile(): File? {
-        val dialog = FileDialog(null as Frame?, "Escolher fonte (.ttf / .otf)", FileDialog.LOAD).apply {
-            setFilenameFilter { _, name ->
-                val lower = name.lowercase()
-                lower.endsWith(".ttf") || lower.endsWith(".otf")
-            }
+    fun pickCustomFontFile(parent: Frame? = null): File? {
+        val dialog = FileDialog(parent, "Escolher fonte (.ttf / .otf)", FileDialog.LOAD).apply {
+            file = "*.ttf;*.otf"
             isVisible = true
         }
         val dir = dialog.directory ?: return null
         val file = dialog.file ?: return null
-        return File(dir, file)
+        return File(dir, file).takeIf { it.exists() }
     }
 
-    fun pickExportMp4Destination(projectName: String): File? {
+    fun pickExportMp4Destination(projectName: String, parent: Frame? = null): File? {
         val safe = projectName.replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "CalyStudio_Export" }
-        val dialog = FileDialog(null as Frame?, "Exportar vídeo MP4", FileDialog.SAVE).apply {
+        val dialog = FileDialog(parent, "Exportar vídeo MP4", FileDialog.SAVE).apply {
             directory = DesktopPaths.defaultExportsDir.absolutePath
             file = "$safe.mp4"
             isVisible = true

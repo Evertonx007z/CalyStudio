@@ -77,8 +77,23 @@ enum class DesktopInspectorTab(val label: String) {
     IMAGE_AI("Foto IA")
 }
 
+data class DesktopSplitEffectEvent(
+    val nonce: Long,
+    val trackId: String,
+    val splitPositionMs: Long
+)
+
+data class DesktopDeleteEffectEvent(
+    val nonce: Long,
+    val trackId: String,
+    val startPositionMs: Long,
+    val durationMs: Long,
+    val displayName: String
+)
+
 data class DesktopStudioState(
     val projects: List<CalyProject> = emptyList(),
+    val projectCovers: Map<String, ImageBitmap> = emptyMap(),
     val activeProject: CalyProject? = null,
     val preferences: StudioPreferences = StudioPreferences(),
     val hardware: DesktopHardwareCapabilities = DesktopHardwareDetector.detect(),
@@ -93,6 +108,8 @@ data class DesktopStudioState(
     val showSafeGuides: Boolean = false,
     val previewZoom: Float = 1f,
     val snapGuideMs: Long? = null,
+    val splitEffect: DesktopSplitEffectEvent? = null,
+    val deleteEffect: DesktopDeleteEffectEvent? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val activeVisualFrames: Map<String, ImageBitmap> = emptyMap(),
@@ -143,7 +160,55 @@ class DesktopStudioController {
         scope.launch {
             val list = projectRepo.listProjects()
             _state.update { it.copy(projects = list) }
+            list.forEach { proj ->
+                val firstVisual = proj.tracks.asSequence()
+                    .flatMap { it.clips.asSequence() }
+                    .firstOrNull { (it.kind == MediaKind.VIDEO || it.kind == MediaKind.IMAGE) && it.mediaUri.isNotBlank() }
+                if (firstVisual != null && !_state.value.projectCovers.containsKey(proj.id)) {
+                    scope.launch {
+                        val cover = if (firstVisual.kind == MediaKind.IMAGE) {
+                            videoEngine.getCachedImageBitmap(videoEngine.resolveEffectiveImagePath(firstVisual))
+                        } else {
+                            DesktopMediaProbe.extractThumbnailStrip(firstVisual.mediaUri, firstVisual.trimStartMs, firstVisual.trimEndMs, 1).firstOrNull()
+                        }
+                        if (cover != null) {
+                            _state.update { st -> st.copy(projectCovers = st.projectCovers + (proj.id to cover)) }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    fun quickCreateProjectFromFiles(files: List<File>) {
+        val valid = files.filter { it.exists() && it.isFile }
+        if (valid.isEmpty()) return
+        val caly = valid.firstOrNull { it.extension.equals("caly", ignoreCase = true) }
+        if (caly != null) {
+            importCalyFile(caly)
+            return
+        }
+        scope.launch {
+            val firstProbed = DesktopMediaProbe.probe(valid.first())
+            val ratio = if (firstProbed.kind == MediaKind.VIDEO || firstProbed.kind == MediaKind.IMAGE) {
+                AspectRatio.fromDimensions(firstProbed.width, firstProbed.height)
+            } else {
+                AspectRatio.LANDSCAPE_16_9
+            }
+            val title = valid.first().nameWithoutExtension.take(28).ifBlank { "Edição Rápida" }
+            val created = projectRepo.createProject(title, ratio, 60, ExportResolution.FHD_1080P)
+            refreshProjects()
+            openProject(created)
+            importFiles(valid, autoAddToTimeline = true)
+        }
+    }
+
+    fun clearSplitEffect() {
+        _state.update { it.copy(splitEffect = null) }
+    }
+
+    fun clearDeleteEffect() {
+        _state.update { it.copy(deleteEffect = null) }
     }
 
     fun createAndOpenProject(
@@ -389,9 +454,23 @@ class DesktopStudioController {
     }
 
     fun splitSelectedAtPlayhead() {
+        val project = _state.value.activeProject ?: return
         val clipId = _state.value.selectedClipId ?: findClipUnderPlayhead()?.id ?: return
         val pos = _state.value.playheadMs
+        val track = project.tracks.firstOrNull { t -> t.clips.any { it.id == clipId } }
+        val beforeCount = project.clipCount
         mutateProject { TimelineEngine.splitClip(it, clipId, pos) }
+        if ((_state.value.activeProject?.clipCount ?: 0) > beforeCount && track != null) {
+            _state.update {
+                it.copy(
+                    splitEffect = DesktopSplitEffectEvent(
+                        nonce = System.nanoTime(),
+                        trackId = track.id,
+                        splitPositionMs = pos
+                    )
+                )
+            }
+        }
         refreshPreviewFrames(pos, streaming = false)
     }
 
@@ -401,9 +480,25 @@ class DesktopStudioController {
     }
 
     fun deleteSelectedClip() {
+        val project = _state.value.activeProject ?: return
         val clipId = _state.value.selectedClipId ?: return
+        val track = project.tracks.firstOrNull { t -> t.clips.any { it.id == clipId } }
+        val clip = track?.clips?.firstOrNull { it.id == clipId }
         mutateProject { TimelineEngine.deleteClip(it, clipId) }
-        _state.update { it.copy(selectedClipId = null) }
+        _state.update {
+            it.copy(
+                selectedClipId = null,
+                deleteEffect = if (track != null && clip != null) {
+                    DesktopDeleteEffectEvent(
+                        nonce = System.nanoTime(),
+                        trackId = track.id,
+                        startPositionMs = clip.startPositionMs,
+                        durationMs = clip.timelineDurationMs,
+                        displayName = clip.displayName
+                    )
+                } else null
+            )
+        }
         refreshPreviewFrames(_state.value.playheadMs, streaming = false)
     }
 
