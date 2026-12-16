@@ -476,7 +476,7 @@ Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeMossComputeChunk(
             for (int m = 0; m < melBins; ++m) {
                 double acc = 0.0;
                 for (int d = -2; d <= 2; ++d) {
-                    const int tc = std::clamp(t + d, 0, numFrames - 1);
+                    const int tc = std::clamp<int>(t + d, 0, static_cast<int>(numFrames) - 1);
                     acc += static_cast<double>(d) * static_cast<double>(src[static_cast<size_t>(tc) * melBins + m]);
                 }
                 dst[static_cast<size_t>(t) * melBins + m] = static_cast<float>(acc / 10.0);
@@ -1216,7 +1216,7 @@ Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeFinishEnhancedImag
         }
         for (int y = 0; y < height; ++y) {
             const int ym = std::max(0, y - 1);
-            const int yp = std::min(height - 1, y + 1);
+            const int yp = std::min<int>(static_cast<int>(height) - 1, y + 1);
             const size_t rM = static_cast<size_t>(ym) * static_cast<size_t>(width);
             const size_t r0 = static_cast<size_t>(y) * static_cast<size_t>(width);
             const size_t rP = static_cast<size_t>(yp) * static_cast<size_t>(width);
