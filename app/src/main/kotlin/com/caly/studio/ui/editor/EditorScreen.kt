@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
@@ -185,8 +186,11 @@ import com.caly.studio.core.model.HardwareProfile
 import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.TrackType
 import com.caly.studio.core.model.VideoScaleMode
+import com.caly.studio.core.model.VoiceEnhanceModel
+import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.engine.media.ExportUiState
 import com.caly.studio.engine.media.HardwareProfileDetector
+import com.caly.studio.engine.media.VoiceAiProgress
 import com.caly.studio.engine.shaders.CalyEffectFactory
 import com.caly.studio.engine.shaders.CalyTextRenderer
 import com.caly.studio.ui.home.formatTimecodeShort
@@ -203,9 +207,11 @@ fun EditorScreen(
     exoPlayer: ExoPlayer,
     overlayPlayer: ExoPlayer,
     audioPlayer: ExoPlayer,
+    voicePlayer: ExoPlayer,
     liveAudioDsp: CalyAudioDspProcessor,
     hardwareProfile: HardwareProfile,
     exportState: ExportUiState,
+    voiceAiProgress: VoiceAiProgress,
     onBack: () -> Unit,
     onDisposePreview: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -228,6 +234,13 @@ fun EditorScreen(
     onAudioMorphFinished: () -> Unit,
     onDetectBeats: (Float) -> Unit,
     onClearBeats: () -> Unit,
+    onRunVoiceEnhance: (VoiceEnhanceModel, VoiceEnhancePreset, Float) -> Unit,
+    onCancelVoiceEnhance: () -> Unit,
+    onDismissVoiceAiStatus: () -> Unit,
+    onRemasterVoice: (VoiceEnhancePreset, Float, Boolean) -> Unit,
+    onToggleVoiceBeforeAfter: () -> Unit,
+    onDisableVoiceEnhance: () -> Unit,
+    onDeleteVoiceModel: (VoiceEnhanceModel) -> Unit,
     onTrimStart: (Long, Boolean) -> Unit,
     onTrimEnd: (Long, Boolean) -> Unit,
     onMoveClip: (String, String, Long, Boolean) -> Unit,
@@ -437,10 +450,47 @@ fun EditorScreen(
         }
     }
 
+    LaunchedEffect(
+        playerAttached,
+        activeBaseClip?.id,
+        activeBaseClip?.trimStartMs,
+        activeBaseClip?.trimEndMs,
+        activeBaseClip?.audioConfig?.voiceEnhanceEnabled,
+        activeBaseClip?.audioConfig?.enhancedAudioPath
+    ) {
+        if (!playerAttached) return@LaunchedEffect
+        val clip = activeBaseClip
+        val voicePath = clip?.audioConfig?.enhancedAudioPath
+        val voiceFile = voicePath?.let { java.io.File(it) }
+        if (clip == null || clip.kind == MediaKind.IMAGE || !clip.audioConfig.voiceEnhanceEnabled || voiceFile == null || !voiceFile.exists()) {
+            voicePlayer.stop()
+            voicePlayer.clearMediaItems()
+        } else {
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(voiceFile))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clip.trimStartMs)
+                        .setEndPositionMs(clip.trimEndMs)
+                        .build()
+                )
+                .build()
+            val localOffsetMs = ((playheadState.longValue - clip.startPositionMs) * clip.speed)
+                .toLong()
+                .coerceIn(0L, clip.sourceSpanMs)
+            voicePlayer.setMediaItem(mediaItem, localOffsetMs)
+            voicePlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 4f))
+            voicePlayer.prepare()
+            voicePlayer.playWhenReady = latestIsPlaying
+        }
+    }
+
     LaunchedEffect(playerAttached, activeBaseClip?.speed) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeBaseClip ?: return@LaunchedEffect
-        exoPlayer.setPlaybackSpeed(clip.speed.coerceIn(0.25f, 4f))
+        val spd = clip.speed.coerceIn(0.25f, 4f)
+        exoPlayer.setPlaybackSpeed(spd)
+        voicePlayer.setPlaybackSpeed(spd)
     }
 
     LaunchedEffect(
@@ -449,14 +499,19 @@ fun EditorScreen(
         activeBaseClip?.volume,
         activeBaseClip?.isMuted,
         activeBaseClip?.keyframes,
+        activeBaseClip?.audioConfig?.voiceEnhanceEnabled,
+        activeBaseClip?.audioConfig?.voiceEnhanceBypassCompare,
+        activeBaseClip?.audioConfig?.enhancedAudioPath,
         project.tracks
     ) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeBaseClip ?: return@LaunchedEffect
         val parentMuted = project.tracks.firstOrNull { t -> t.clips.any { it.id == clip.id } }?.isMuted ?: false
         val localMs = (playheadState.longValue - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
-        val evalVol = clip.evaluateVolumeAt(localMs)
-        exoPlayer.volume = if (clip.isMuted || parentMuted) 0f else evalVol.coerceIn(0f, 1f)
+        val evalVol = if (clip.isMuted || parentMuted) 0f else clip.evaluateVolumeAt(localMs).coerceIn(0f, 1f)
+        val useVoice = isEnhancedVoiceActive(clip)
+        exoPlayer.volume = if (useVoice) 0f else evalVol
+        voicePlayer.volume = if (useVoice) evalVol else 0f
     }
 
     LaunchedEffect(
@@ -518,7 +573,10 @@ fun EditorScreen(
         playerAttached,
         activeAudioClip?.id,
         activeAudioClip?.trimStartMs,
-        activeAudioClip?.trimEndMs
+        activeAudioClip?.trimEndMs,
+        activeAudioClip?.audioConfig?.voiceEnhanceEnabled,
+        activeAudioClip?.audioConfig?.voiceEnhanceBypassCompare,
+        activeAudioClip?.audioConfig?.enhancedAudioPath
     ) {
         if (!playerAttached) return@LaunchedEffect
         val clip = activeAudioClip
@@ -526,8 +584,13 @@ fun EditorScreen(
             audioPlayer.stop()
             audioPlayer.clearMediaItems()
         } else {
+            val resolvedUri = if (isEnhancedVoiceActive(clip)) {
+                Uri.fromFile(java.io.File(clip.audioConfig.enhancedAudioPath!!))
+            } else {
+                Uri.parse(clip.mediaUri)
+            }
             val mediaItem = MediaItem.Builder()
-                .setUri(Uri.parse(clip.mediaUri))
+                .setUri(resolvedUri)
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(clip.trimStartMs)
@@ -597,6 +660,7 @@ fun EditorScreen(
                 player.seekTo(0L)
                 overlayPlayer.seekTo(0L)
                 audioPlayer.seekTo(0L)
+                voicePlayer.seekTo(0L)
             } else {
                 val aClip = latestActiveAudioClip
                 if (aClip != null) {
@@ -605,10 +669,20 @@ fun EditorScreen(
                         .coerceIn(0L, aClip.sourceSpanMs)
                     audioPlayer.seekTo(audioLocal)
                 }
+                val bClip = latestActiveClip
+                if (bClip != null && bClip.audioConfig.voiceEnhanceEnabled && !bClip.audioConfig.enhancedAudioPath.isNullOrBlank()) {
+                    val voiceLocal = ((startPlayhead - bClip.startPositionMs) * bClip.speed)
+                        .toLong()
+                        .coerceIn(0L, bClip.sourceSpanMs)
+                    voicePlayer.seekTo(voiceLocal)
+                }
             }
             player.playWhenReady = latestActiveClip != null && latestActiveClip?.kind != MediaKind.IMAGE
             overlayPlayer.playWhenReady = latestActiveOverlayClip != null && latestActiveOverlayClip?.kind != MediaKind.IMAGE
             audioPlayer.playWhenReady = latestActiveAudioClip != null
+            voicePlayer.playWhenReady = latestActiveClip?.let {
+                it.kind != MediaKind.IMAGE && it.audioConfig.voiceEnhanceEnabled && !it.audioConfig.enhancedAudioPath.isNullOrBlank()
+            } == true
 
             var lastFrameNs = System.nanoTime()
             var lastOverlaySyncNs = lastFrameNs
@@ -747,6 +821,7 @@ fun EditorScreen(
                         player.playWhenReady = false
                         overlayPlayer.playWhenReady = false
                         audioPlayer.playWhenReady = false
+                        voicePlayer.playWhenReady = false
                         latestOnSetPlaying(false)
                     } else {
                         latestOnPlaybackSeek(nextPlayheadMs)
@@ -757,6 +832,7 @@ fun EditorScreen(
             player.playWhenReady = false
             overlayPlayer.playWhenReady = false
             audioPlayer.playWhenReady = false
+            voicePlayer.playWhenReady = false
         }
     }
 
@@ -804,10 +880,16 @@ fun EditorScreen(
                             .toLong()
                             .coerceIn(0L, bClip.sourceSpanMs)
                         exoPlayer.seekTo(localOffset)
+                        if (bClip.audioConfig.voiceEnhanceEnabled && !bClip.audioConfig.enhancedAudioPath.isNullOrBlank()) {
+                            voicePlayer.seekTo(localOffset)
+                        }
                         if (bClip.hasVolumeKeyframes) {
                             val parentMuted = proj.tracks.firstOrNull { t -> t.clips.any { it.id == bClip.id } }?.isMuted ?: false
                             val localMs = (posMs - bClip.startPositionMs).coerceIn(0L, bClip.timelineDurationMs)
-                            exoPlayer.volume = if (bClip.isMuted || parentMuted) 0f else bClip.evaluateVolumeAt(localMs).coerceIn(0f, 1f)
+                            val vol = if (bClip.isMuted || parentMuted) 0f else bClip.evaluateVolumeAt(localMs).coerceIn(0f, 1f)
+                            val useVoice = isEnhancedVoiceActive(bClip)
+                            exoPlayer.volume = if (useVoice) 0f else vol
+                            voicePlayer.volume = if (useVoice) vol else 0f
                         }
                     }
                     if (oClip != null && oClip.kind != MediaKind.IMAGE) {
@@ -933,11 +1015,20 @@ fun EditorScreen(
                             },
                             playheadMs = if (uiState.inspectorTab == InspectorTab.KEYFRAMES || !uiState.isPlaying) playheadState.longValue else 0L,
                             isPlaying = uiState.isPlaying,
+                            hardwareProfile = hardwareProfile,
+                            voiceAiProgress = voiceAiProgress,
                             onUpdateClip = onUpdateClip,
                             onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                             onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
                             onDetectBeats = onDetectBeats,
                             onClearBeats = onClearBeats,
+                            onRunVoiceEnhance = onRunVoiceEnhance,
+                            onCancelVoiceEnhance = onCancelVoiceEnhance,
+                            onDismissVoiceAiStatus = onDismissVoiceAiStatus,
+                            onRemasterVoice = onRemasterVoice,
+                            onToggleVoiceBeforeAfter = onToggleVoiceBeforeAfter,
+                            onDisableVoiceEnhance = onDisableVoiceEnhance,
+                            onDeleteVoiceModel = onDeleteVoiceModel,
                             onToggleKeyframe = onToggleKeyframe,
                             onUpdateEasing = onUpdateKeyframeEasing,
                             onClearKeyframes = onClearKeyframes,
@@ -1114,11 +1205,20 @@ fun EditorScreen(
                                 tab = uiState.inspectorTab,
                                 playheadMs = if (uiState.inspectorTab == InspectorTab.KEYFRAMES || !uiState.isPlaying) playheadState.longValue else 0L,
                                 isPlaying = uiState.isPlaying,
+                                hardwareProfile = hardwareProfile,
+                                voiceAiProgress = voiceAiProgress,
                                 onUpdateClip = onUpdateClip,
                                 onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                                 onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
                                 onDetectBeats = onDetectBeats,
                                 onClearBeats = onClearBeats,
+                                onRunVoiceEnhance = onRunVoiceEnhance,
+                                onCancelVoiceEnhance = onCancelVoiceEnhance,
+                                onDismissVoiceAiStatus = onDismissVoiceAiStatus,
+                                onRemasterVoice = onRemasterVoice,
+                                onToggleVoiceBeforeAfter = onToggleVoiceBeforeAfter,
+                                onDisableVoiceEnhance = onDisableVoiceEnhance,
+                                onDeleteVoiceModel = onDeleteVoiceModel,
                                 onToggleKeyframe = onToggleKeyframe,
                                 onUpdateEasing = onUpdateKeyframeEasing,
                                 onClearKeyframes = onClearKeyframes,
@@ -1173,6 +1273,12 @@ fun EditorScreen(
                                                     active = false,
                                                     emphasized = true,
                                                     onClick = onSplit
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.AutoFixHigh,
+                                                    label = "Voz IA",
+                                                    active = uiState.inspectorTab == InspectorTab.VOICE_AI,
+                                                    onClick = { onSetInspectorTab(InspectorTab.VOICE_AI) }
                                                 )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
@@ -1326,6 +1432,14 @@ fun EditorScreen(
                                                     active = uiState.inspectorTab == InspectorTab.AUDIO,
                                                     onClick = { onSetInspectorTab(InspectorTab.AUDIO) }
                                                 )
+                                                if (uiState.selectedClip?.kind == MediaKind.VIDEO) {
+                                                    ExpressiveToolbarItem(
+                                                        icon = Icons.Rounded.AutoFixHigh,
+                                                        label = "Voz IA",
+                                                        active = uiState.inspectorTab == InspectorTab.VOICE_AI,
+                                                        onClick = { onSetInspectorTab(InspectorTab.VOICE_AI) }
+                                                    )
+                                                }
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.ContentCopy,
                                                     label = stringResource(R.string.editor_duplicate),
@@ -2996,6 +3110,14 @@ private fun findActiveAudioClip(project: CalyProject, playheadMs: Long, isPlayin
         }
     }
     return null
+}
+
+private fun isEnhancedVoiceActive(clip: Clip?): Boolean {
+    if (clip == null) return false
+    val cfg = clip.audioConfig
+    if (!cfg.voiceEnhanceEnabled || cfg.voiceEnhanceBypassCompare) return false
+    val path = cfg.enhancedAudioPath ?: return false
+    return java.io.File(path).let { it.exists() && it.length() > 44L }
 }
 
 private fun findActiveTextClips(project: CalyProject, playheadMs: Long, isPlaying: Boolean): List<Clip> {

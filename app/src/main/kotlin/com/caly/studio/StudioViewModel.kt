@@ -32,15 +32,21 @@ import com.caly.studio.core.model.HardwareProfile
 import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.StudioPreferences
 import com.caly.studio.core.model.TrackType
+import com.caly.studio.core.model.VoiceEnhanceModel
+import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.core.timeline.TimelineEngine
 import com.caly.studio.core.timeline.TimelineHistory
 import com.caly.studio.engine.media.CalyExportService
+import com.caly.studio.engine.media.CalyVoiceAiEngine
 import com.caly.studio.engine.media.ExportStateBus
 import com.caly.studio.engine.media.ExportUiState
 import com.caly.studio.engine.media.HardwareProfileDetector
 import com.caly.studio.engine.media.MediaProbe
 import com.caly.studio.engine.media.ProjectRepository
 import com.caly.studio.engine.media.ThumbnailCache
+import com.caly.studio.engine.media.VoiceAiProgress
+import com.caly.studio.engine.media.VoiceAiStage
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +65,7 @@ enum class InspectorTab {
     PITCH_SPEED,
     AUDIO_EQ,
     BEATS,
+    VOICE_AI,
     TEXT_EDIT,
     TEXT_PRESETS,
     TEXT_FONT,
@@ -153,6 +160,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _playheadMs = MutableStateFlow(0L)
     val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
 
+    private val _voiceAiProgress = MutableStateFlow(VoiceAiProgress())
+    val voiceAiProgress: StateFlow<VoiceAiProgress> = _voiceAiProgress.asStateFlow()
+
+    private var voiceAiJob: Job? = null
+    private var voiceRemasterJob: Job? = null
+
     val previewPlayer: ExoPlayer by lazy {
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -210,6 +223,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
     }
 
+    val voiceTrackPlayer: ExoPlayer by lazy {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        ExoPlayer.Builder(appContext)
+            .setAudioAttributes(attrs, false)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
+    }
+
     private var history: TimelineHistory? = null
 
     fun pausePreview() {
@@ -217,6 +248,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         previewPlayer.playWhenReady = false
         overlayPlayer.playWhenReady = false
         audioTrackPlayer.playWhenReady = false
+        voiceTrackPlayer.playWhenReady = false
     }
 
     fun pauseAndClearPreview() {
@@ -230,6 +262,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         audioTrackPlayer.playWhenReady = false
         audioTrackPlayer.stop()
         audioTrackPlayer.clearMediaItems()
+        voiceTrackPlayer.playWhenReady = false
+        voiceTrackPlayer.stop()
+        voiceTrackPlayer.clearMediaItems()
     }
 
     init {
@@ -657,6 +692,129 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateSelectedClip(commit = true) { c ->
             c.copy(audioConfig = c.audioConfig.copy(beatMarkersMs = emptyList()))
         }
+    }
+
+    fun runVoiceEnhancement(
+        model: VoiceEnhanceModel,
+        preset: VoiceEnhancePreset,
+        strength: Float
+    ) {
+        val clip = _editorState.value.selectedClip ?: return
+        if (clip.kind != MediaKind.VIDEO && clip.kind != MediaKind.AUDIO) return
+        voiceAiJob?.cancel()
+        pausePreview()
+        voiceAiJob = viewModelScope.launch {
+            try {
+                val wavPath = CalyVoiceAiEngine.enhanceClipAudio(
+                    context = appContext,
+                    clipId = clip.id,
+                    mediaUri = clip.mediaUri,
+                    model = model,
+                    preset = preset,
+                    strength = strength,
+                    onUpdate = { _voiceAiProgress.value = it }
+                )
+                val latestProject = _editorState.value.project ?: return@launch
+                val updated = TimelineEngine.updateClip(latestProject, clip.id) { c ->
+                    c.copy(
+                        audioConfig = c.audioConfig.copy(
+                            voiceEnhanceEnabled = true,
+                            voiceEnhanceModel = model,
+                            voiceEnhancePreset = preset,
+                            voiceEnhanceStrength = strength,
+                            voiceEnhanceBypassCompare = false,
+                            enhancedAudioPath = wavPath
+                        )
+                    )
+                }
+                commitProject(updated)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _voiceAiProgress.value = VoiceAiProgress(stage = VoiceAiStage.IDLE)
+            } catch (t: Throwable) {
+                _voiceAiProgress.value = VoiceAiProgress(
+                    stage = VoiceAiStage.FAILED,
+                    progress = 0f,
+                    detail = t.message ?: "Erro ao processar voz com IA",
+                    model = model,
+                    clipId = clip.id
+                )
+            }
+        }
+    }
+
+    fun cancelVoiceEnhancement() {
+        voiceAiJob?.cancel()
+        voiceAiJob = null
+        _voiceAiProgress.value = VoiceAiProgress(stage = VoiceAiStage.IDLE)
+    }
+
+    fun dismissVoiceAiStatus() {
+        _voiceAiProgress.value = VoiceAiProgress(stage = VoiceAiStage.IDLE)
+    }
+
+    fun remasterSelectedVoice(
+        preset: VoiceEnhancePreset,
+        strength: Float,
+        commit: Boolean
+    ) {
+        val clip = _editorState.value.selectedClip ?: return
+        val cfg = clip.audioConfig
+        updateSelectedClip(commit = commit) { c ->
+            c.copy(
+                audioConfig = c.audioConfig.copy(
+                    voiceEnhancePreset = preset,
+                    voiceEnhanceStrength = strength
+                )
+            )
+        }
+        if (!cfg.voiceEnhanceEnabled) return
+        voiceRemasterJob?.cancel()
+        voiceRemasterJob = viewModelScope.launch {
+            if (!commit) kotlinx.coroutines.delay(90L)
+            val newPath = CalyVoiceAiEngine.remasterFromCache(
+                context = appContext,
+                clipId = clip.id,
+                model = cfg.voiceEnhanceModel,
+                preset = preset,
+                strength = strength
+            ) ?: return@launch
+            val proj = _editorState.value.project ?: return@launch
+            val next = TimelineEngine.updateClip(proj, clip.id) { c ->
+                c.copy(
+                    audioConfig = c.audioConfig.copy(
+                        voiceEnhancePreset = preset,
+                        voiceEnhanceStrength = strength,
+                        enhancedAudioPath = newPath
+                    )
+                )
+            }
+            if (commit) commitProject(next) else previewProjectEdit(next)
+        }
+    }
+
+    fun toggleVoiceBeforeAfter() {
+        updateSelectedClip(commit = true) { c ->
+            c.copy(
+                audioConfig = c.audioConfig.copy(
+                    voiceEnhanceBypassCompare = !c.audioConfig.voiceEnhanceBypassCompare
+                )
+            )
+        }
+    }
+
+    fun disableVoiceEnhancement() {
+        updateSelectedClip(commit = true) { c ->
+            c.copy(
+                audioConfig = c.audioConfig.copy(
+                    voiceEnhanceEnabled = false,
+                    voiceEnhanceBypassCompare = false
+                )
+            )
+        }
+    }
+
+    fun deleteVoiceModel(model: VoiceEnhanceModel) {
+        CalyVoiceAiEngine.deleteModel(appContext, model)
     }
 
     fun setInspectorTab(tab: InspectorTab) {
@@ -1116,9 +1274,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        voiceAiJob?.cancel()
+        voiceRemasterJob?.cancel()
         runCatching { previewPlayer.release() }
         runCatching { overlayPlayer.release() }
         runCatching { audioTrackPlayer.release() }
+        runCatching { voiceTrackPlayer.release() }
         thumbnailCache.clear()
         super.onCleared()
     }

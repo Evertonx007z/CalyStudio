@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Check
@@ -122,7 +123,10 @@ import com.caly.studio.core.model.ExportResolution
 import com.caly.studio.core.model.ExportSettings
 import com.caly.studio.core.model.HardwareProfile
 import com.caly.studio.core.model.VideoScaleMode
+import com.caly.studio.core.model.VoiceEnhanceModel
+import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.engine.media.ExportUiState
+import com.caly.studio.engine.media.VoiceAiProgress
 import com.caly.studio.ui.home.formatTimecodeShort
 import java.util.Locale
 import kotlin.math.abs
@@ -167,11 +171,20 @@ fun ClipInspectorPanel(
     tab: InspectorTab,
     playheadMs: Long = 0L,
     isPlaying: Boolean = false,
+    hardwareProfile: HardwareProfile? = null,
+    voiceAiProgress: VoiceAiProgress = VoiceAiProgress(),
     onUpdateClip: (commit: Boolean, (Clip) -> Clip) -> Unit,
     onPickCustomFont: () -> Unit = {},
     onTriggerTextAnimPreview: () -> Unit = {},
     onDetectBeats: (Float) -> Unit = {},
     onClearBeats: () -> Unit = {},
+    onRunVoiceEnhance: (VoiceEnhanceModel, VoiceEnhancePreset, Float) -> Unit = { _, _, _ -> },
+    onCancelVoiceEnhance: () -> Unit = {},
+    onDismissVoiceAiStatus: () -> Unit = {},
+    onRemasterVoice: (VoiceEnhancePreset, Float, Boolean) -> Unit = { _, _, _ -> },
+    onToggleVoiceBeforeAfter: () -> Unit = {},
+    onDisableVoiceEnhance: () -> Unit = {},
+    onDeleteVoiceModel: (VoiceEnhanceModel) -> Unit = {},
     onToggleKeyframe: (Set<AnimatableProperty>?) -> Unit = {},
     onUpdateEasing: (BezierEasing, Set<AnimatableProperty>?, Boolean) -> Unit = { _, _, _ -> },
     onClearKeyframes: (Set<AnimatableProperty>?) -> Unit = {},
@@ -220,6 +233,7 @@ fun ClipInspectorPanel(
                 InspectorTab.PITCH_SPEED -> Icons.Rounded.MusicNote to stringResource(R.string.editor_pitch_tab)
                 InspectorTab.AUDIO_EQ -> Icons.Rounded.Equalizer to stringResource(R.string.editor_eq_tab)
                 InspectorTab.BEATS -> Icons.Rounded.AutoAwesome to stringResource(R.string.editor_beats_tab)
+                InspectorTab.VOICE_AI -> Icons.Rounded.AutoFixHigh to "Voz IA Estúdio"
                 InspectorTab.TEXT_EDIT -> Icons.Rounded.Edit to "Editar Texto"
                 InspectorTab.TEXT_PRESETS -> Icons.Rounded.AutoAwesome to "Estilos Pro"
                 InspectorTab.TEXT_FONT -> Icons.Rounded.FontDownload to "Tipografia"
@@ -286,6 +300,7 @@ fun ClipInspectorPanel(
                                         it.copy(audioConfig = it.audioConfig.copy(bassDb = 0f, midDb = 0f, trebleDb = 0f, pan = 0f, eqPreset = AudioEqPreset.FLAT))
                                     }
                                     InspectorTab.BEATS -> onClearBeats()
+                                    InspectorTab.VOICE_AI -> onDisableVoiceEnhance()
                                     InspectorTab.TEXT_EDIT -> onUpdateClip(true) { c ->
                                         val cur = c.textConfig ?: ClipTextConfig()
                                         c.copy(textConfig = cur.copy(alignment = com.caly.studio.core.model.TextAlignment.CENTER, allCaps = false, italic = false))
@@ -377,6 +392,17 @@ fun ClipInspectorPanel(
                         clip = clip,
                         onDetectBeats = onDetectBeats,
                         onClearBeats = onClearBeats
+                    )
+                    InspectorTab.VOICE_AI -> VoiceAiInspectorBody(
+                        clip = clip,
+                        hardwareProfile = hardwareProfile,
+                        voiceAiProgress = voiceAiProgress,
+                        onRunVoiceEnhance = onRunVoiceEnhance,
+                        onCancelVoiceEnhance = onCancelVoiceEnhance,
+                        onDismissVoiceAiStatus = onDismissVoiceAiStatus,
+                        onRemasterVoice = onRemasterVoice,
+                        onToggleBeforeAfter = onToggleVoiceBeforeAfter,
+                        onDeleteModel = onDeleteVoiceModel
                     )
                     InspectorTab.TEXT_EDIT -> TextEditInspectorBody(
                         clip = clip,

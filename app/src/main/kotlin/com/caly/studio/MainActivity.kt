@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
             val projectCovers by vm.projectCovers.collectAsStateWithLifecycle()
             val editorState by vm.editorState.collectAsStateWithLifecycle()
             val exportState by vm.exportState.collectAsStateWithLifecycle()
+        val voiceAiProgress by vm.voiceAiProgress.collectAsStateWithLifecycle()
             val incomingUri by pendingIncomingVideoUri
 
             val systemDark = isSystemInDarkTheme()
@@ -163,9 +164,11 @@ class MainActivity : ComponentActivity() {
                             exoPlayer = vm.previewPlayer,
                             overlayPlayer = vm.overlayPlayer,
                             audioPlayer = vm.audioTrackPlayer,
+                            voicePlayer = vm.voiceTrackPlayer,
                             liveAudioDsp = vm.liveAudioDsp,
                             hardwareProfile = vm.hardwareProfile,
                             exportState = exportState,
+                            voiceAiProgress = voiceAiProgress,
                             onBack = {
                                 vm.pausePreview()
                                 navController.popBackStack()
@@ -193,6 +196,13 @@ class MainActivity : ComponentActivity() {
                             onAudioMorphFinished = vm::clearAudioMorphEffect,
                             onDetectBeats = vm::detectBeatsForSelectedClip,
                             onClearBeats = vm::clearBeatsForSelectedClip,
+                            onRunVoiceEnhance = vm::runVoiceEnhancement,
+                            onCancelVoiceEnhance = vm::cancelVoiceEnhancement,
+                            onDismissVoiceAiStatus = vm::dismissVoiceAiStatus,
+                            onRemasterVoice = vm::remasterSelectedVoice,
+                            onToggleVoiceBeforeAfter = vm::toggleVoiceBeforeAfter,
+                            onDisableVoiceEnhance = vm::disableVoiceEnhancement,
+                            onDeleteVoiceModel = vm::deleteVoiceModel,
                             onTrimStart = vm::trimSelectedStart,
                             onTrimEnd = vm::trimSelectedEnd,
                             onMoveClip = vm::moveClip,
