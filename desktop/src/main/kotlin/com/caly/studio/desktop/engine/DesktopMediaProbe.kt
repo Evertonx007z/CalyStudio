@@ -380,25 +380,32 @@ object DesktopMediaProbe {
         val thumbs = mutableListOf<ImageBitmap>()
         for (i in 0 until count) {
             val sampleSec = (trimStartMs + stepMs * i + stepMs / 3) / 1000.0
-            val bytes = runCatching {
-                val proc = ProcessBuilder(
-                    ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
-                    "-ss", String.format(Locale.US, "%.3f", sampleSec),
-                    "-i", file.absolutePath,
-                    "-frames:v", "1",
-                    "-vf", "scale=180:-2",
-                    "-f", "image2pipe", "-vcodec", "png", "pipe:1"
-                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-                val raw = proc.inputStream.readBytes()
-                proc.waitFor()
-                raw
-            }.getOrNull()
+            var bytes = extractSingleThumbPng(ffmpeg, file.absolutePath, sampleSec)
+            if ((bytes == null || bytes.isEmpty()) && i == 0 && sampleSec > 0.05) {
+                bytes = extractSingleThumbPng(ffmpeg, file.absolutePath, 0.0)
+            }
             if (bytes != null && bytes.isNotEmpty()) {
                 runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }
                     .getOrNull()?.let { thumbs += it }
             }
         }
         thumbs
+    }
+
+    private fun extractSingleThumbPng(ffmpeg: String, path: String, sampleSec: Double): ByteArray? {
+        return runCatching {
+            val proc = ProcessBuilder(
+                ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
+                "-ss", String.format(Locale.US, "%.3f", sampleSec),
+                "-i", path,
+                "-frames:v", "1",
+                "-vf", "scale=180:-2",
+                "-f", "image2pipe", "-vcodec", "png", "pipe:1"
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            val raw = proc.inputStream.readBytes()
+            proc.waitFor()
+            raw
+        }.getOrNull()
     }
 
     fun loadSkiaImageBitmap(file: File): ImageBitmap? = runCatching {

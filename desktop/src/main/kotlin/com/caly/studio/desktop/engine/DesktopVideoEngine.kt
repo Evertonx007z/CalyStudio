@@ -8,6 +8,7 @@ import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.TrackType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
@@ -120,7 +121,7 @@ class DesktopVideoEngine {
         val streamFps = fps.coerceIn(24, 30)
         val speed = clip.speed.coerceIn(0.25f, 4f)
         val decoder = getOrStartStreamDecoder(clip.id, path, sourceMs, targetW, targetH, streamFps, speed)
-        decoder?.waitForFirstFrame(140L)
+        decoder?.waitForFirstFrame(350L)
     }
 
     suspend fun decodeClipFrame(
@@ -239,7 +240,6 @@ class DesktopVideoEngine {
         return runCatching {
             val proc = ProcessBuilder(
                 ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
-                "-flags2", "fast",
                 "-ss", secStr,
                 "-i", path,
                 "-frames:v", "1",
@@ -425,8 +425,11 @@ class DesktopVideoEngine {
     }
 
     private fun bgraToSkiaImage(bgra: ByteArray, w: Int, h: Int): SkiaImage {
-        val info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL)
-        return SkiaImage.makeRaster(info, bgra, w * 4)
+        val info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+        val bmp = Bitmap()
+        bmp.installPixels(info, bgra, w * 4)
+        bmp.setImmutable()
+        return SkiaImage.makeFromBitmap(bmp)
     }
 
     private class AsyncVideoStreamDecoder(
@@ -449,6 +452,8 @@ class DesktopVideoEngine {
         @Volatile
         private var closed = false
         @Volatile
+        private var reachedEof = false
+        @Volatile
         private var lastProducedMs = startSourceMs
         @Volatile
         private var lastPolledFrame: SkiaImage? = null
@@ -467,7 +472,6 @@ class DesktopVideoEngine {
             val startedProc = runCatching {
                 ProcessBuilder(
                     ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
-                    "-flags2", "fast",
                     "-threads", "4",
                     "-ss", secStr,
                     "-i", path,
@@ -480,7 +484,7 @@ class DesktopVideoEngine {
             readerThread = thread(isDaemon = true, name = "CalyVideoDecoder") {
                 val p = startedProc ?: return@thread
                 val frameBytes = width * height * 4
-                val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL)
+                val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
                 val input = BufferedInputStream(p.inputStream, 512 * 1024)
                 val buf = ByteArray(frameBytes)
                 var frameIdx = 0L
@@ -496,13 +500,16 @@ class DesktopVideoEngine {
                         while (off < frameBytes) {
                             val r = input.read(buf, off, frameBytes - off)
                             if (r <= 0) {
-                                closed = true
+                                reachedEof = true
                                 break
                             }
                             off += r
                         }
-                        if (closed || off < frameBytes) break
-                        val img = SkiaImage.makeRaster(info, buf.copyOf(), width * 4)
+                        if (closed || reachedEof || off < frameBytes) break
+                        val bmp = Bitmap()
+                        bmp.installPixels(info, buf.copyOf(), width * 4)
+                        bmp.setImmutable()
+                        val img = SkiaImage.makeFromBitmap(bmp)
                         val ptsMs = startSourceMs + (frameIdx * sourceStepMs).toLong()
                         frameIdx++
                         synchronized(lock) {
@@ -517,6 +524,7 @@ class DesktopVideoEngine {
                     }
                 } catch (_: Throwable) {
                 } finally {
+                    reachedEof = true
                     runCatching { p.destroyForcibly() }
                     synchronized(lock) { lock.notifyAll() }
                 }
@@ -524,18 +532,18 @@ class DesktopVideoEngine {
         }
 
         fun matches(p: String, w: Int, h: Int, f: Int, sp: Float, requestedMs: Long): Boolean {
-            if (closed && queue.isEmpty()) return false
+            if (closed) return false
             if (path != p || width != w || height != h || fps != f) return false
             if (kotlin.math.abs(speed - sp) > 0.02f) return false
             if (requestedMs < startSourceMs - 120L) return false
-            if (requestedMs > lastProducedMs + 2600L) return false
+            if (!reachedEof && requestedMs > lastProducedMs + 5000L) return false
             return true
         }
 
         fun waitForFirstFrame(timeoutMs: Long) {
             val deadline = System.currentTimeMillis() + timeoutMs
             synchronized(lock) {
-                while (!closed && queue.isEmpty() && lastPolledFrame == null) {
+                while (!closed && !reachedEof && queue.isEmpty() && lastPolledFrame == null) {
                     val rem = deadline - System.currentTimeMillis()
                     if (rem <= 0L) break
                     lock.wait(rem)

@@ -146,6 +146,11 @@ data class DesktopStudioState(
         get() = activeProject?.let { TimelineEngine.findClip(it, selectedClipId) }
 }
 
+data class LivePreviewSnapshot(
+    val playheadMs: Long = 0L,
+    val frames: Map<String, SkiaImage> = emptyMap()
+)
+
 class DesktopStudioController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val projectRepo = DesktopProjectRepository()
@@ -169,6 +174,9 @@ class DesktopStudioController {
 
     private val _liveVisualFrames = MutableStateFlow<Map<String, SkiaImage>>(emptyMap())
     val liveVisualFrames: StateFlow<Map<String, SkiaImage>> = _liveVisualFrames.asStateFlow()
+
+    private val _livePreview = MutableStateFlow(LivePreviewSnapshot())
+    val livePreview: StateFlow<LivePreviewSnapshot> = _livePreview.asStateFlow()
 
     private val historyLock = Any()
     private var transientSnapshot: CalyProject? = null
@@ -266,6 +274,7 @@ class DesktopStudioController {
         val firstClip = project.tracks.firstOrNull()?.clips?.firstOrNull()
         _livePlayheadMs.value = 0L
         _liveVisualFrames.value = emptyMap()
+        _livePreview.value = LivePreviewSnapshot()
         _state.update {
             it.copy(
                 activeProject = project,
@@ -937,6 +946,7 @@ class DesktopStudioController {
             stopPlayback()
         }
         _livePlayheadMs.value = clamped
+        _livePreview.value = _livePreview.value.copy(playheadMs = clamped)
         _state.update { it.copy(playheadMs = clamped) }
         refreshPreviewFrames(clamped, streaming = false)
     }
@@ -959,11 +969,13 @@ class DesktopStudioController {
         val curPos = _livePlayheadMs.value
         val startPos = if (curPos >= total - 40L) 0L else curPos
         _livePlayheadMs.value = startPos
+        _livePreview.value = _livePreview.value.copy(playheadMs = startPos)
         _state.update { it.copy(isPlaying = true, playheadMs = startPos) }
 
         val fps = project.frameRate.coerceIn(24, 60)
         val renderFps = fps.coerceIn(24, 30)
 
+        frameDecodeJob?.cancel()
         playbackJob?.cancel()
         playbackJob = scope.launch {
             withContext(Dispatchers.IO) {
@@ -991,14 +1003,13 @@ class DesktopStudioController {
                 val nextPos = startPos + elapsedMs
                 val activeDur = _state.value.activeProject?.totalDurationMs ?: total
                 if (nextPos >= activeDur) {
-                    _livePlayheadMs.value = activeDur
                     videoEngine.stopAudioPlayback()
                     videoEngine.stopVideoStream()
+                    _livePlayheadMs.value = activeDur
                     _state.update { it.copy(playheadMs = activeDur, isPlaying = false) }
                     decodeFramesSync(activeDur, streaming = false)
                     break
                 }
-                _livePlayheadMs.value = nextPos
                 decodeFramesSync(nextPos, streaming = true)
                 tick++
                 val nextTargetNs = startWall + tick * framePeriodNs
@@ -1394,15 +1405,19 @@ class DesktopStudioController {
             videoEngine.retainActiveStreams(activeClips.filter { it.kind == MediaKind.VIDEO }.map { it.id }.toSet())
         }
 
+        val prevFrames = _liveVisualFrames.value
         val frames = HashMap<String, SkiaImage>(activeClips.size)
         for (clip in activeClips) {
             val queryMs = if (timeMs >= clip.endPositionMs) (clip.endPositionMs - 1L).coerceAtLeast(clip.startPositionMs) else timeMs
             val img = videoEngine.decodeClipSkiaImage(clip, queryMs, streamingPlayback = streaming, fps = project.frameRate)
+                ?: prevFrames[clip.id]
             if (img != null) {
                 frames[clip.id] = img
             }
         }
+        _livePlayheadMs.value = timeMs
         _liveVisualFrames.value = frames
+        _livePreview.value = LivePreviewSnapshot(playheadMs = timeMs, frames = frames)
     }
 
     private fun rebuildProjectAssets(project: CalyProject) {

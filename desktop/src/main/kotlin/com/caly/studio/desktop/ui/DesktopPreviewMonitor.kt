@@ -560,8 +560,9 @@ private fun PreviewStageCanvas(
     primaryColor: Color,
     controller: DesktopStudioController
 ) {
-    val timeMs by controller.livePlayheadMs.collectAsState()
-    val liveFrames by controller.liveVisualFrames.collectAsState()
+    val livePreview by controller.livePreview.collectAsState()
+    val timeMs = livePreview.playheadMs
+    val liveFrames = livePreview.frames
     val allowEnd = !isPlaying
 
     Canvas(modifier = Modifier.fillMaxSize()) {
