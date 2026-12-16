@@ -1,5 +1,8 @@
 package com.caly.studio.desktop.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -17,21 +20,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +61,12 @@ import com.caly.studio.desktop.state.DesktopStudioController
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private enum class CompareViewMode(val label: String) {
+    CURTAIN("Cortina"),
+    BEFORE("Antes"),
+    AFTER("Depois")
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun DesktopImageCompareDialog(
@@ -72,10 +80,20 @@ fun DesktopImageCompareDialog(
     val origBitmap = remember(origPath) { controller.videoEngine.getCachedImageBitmap(origPath) }
     val enhancedBitmap = remember(enhancedPath) { controller.videoEngine.getCachedImageBitmap(enhancedPath) }
 
+    var viewMode by remember { mutableStateOf(CompareViewMode.CURTAIN) }
+    val introSplit = remember { Animatable(0.18f) }
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
+    var introDone by remember { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var draggingCurtain by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        introSplit.animateTo(0.5f, tween(520, easing = FastOutSlowInEasing))
+        splitFraction = 0.5f
+        introDone = true
+    }
+    val activeSplit = if (introDone) splitFraction else introSplit.value
 
     Box(
         modifier = Modifier
@@ -118,7 +136,14 @@ fun DesktopImageCompareDialog(
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DesktopSegmentedSelector(
+                            options = CompareViewMode.entries,
+                            selected = viewMode,
+                            labelOf = { it.label },
+                            onSelect = { viewMode = it },
+                            modifier = Modifier.width(230.dp)
+                        )
                         IconButton(onClick = { zoom = (zoom - 0.5f).coerceIn(1f, 8f); if (zoom <= 1.01f) panOffset = Offset.Zero }) {
                             Icon(Icons.Rounded.ZoomOut, contentDescription = "Reduzir")
                         }
@@ -126,7 +151,7 @@ fun DesktopImageCompareDialog(
                         IconButton(onClick = { zoom = (zoom + 0.5f).coerceIn(1f, 8f) }) {
                             Icon(Icons.Rounded.ZoomIn, contentDescription = "Ampliar")
                         }
-                        IconButton(onClick = { zoom = 1f; panOffset = Offset.Zero; splitFraction = 0.5f }) {
+                        IconButton(onClick = { zoom = 1f; panOffset = Offset.Zero; splitFraction = 0.5f; viewMode = CompareViewMode.CURTAIN }) {
                             Icon(Icons.Rounded.RestartAlt, contentDescription = "Resetar")
                         }
                         IconButton(onClick = onDismiss) {
@@ -161,17 +186,23 @@ fun DesktopImageCompareDialog(
                         .pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { start ->
-                                    val curtainX = size.width * splitFraction
-                                    draggingCurtain = abs(start.x - curtainX) < 64f || zoom <= 1.05f
+                                    val curtainX = size.width * activeSplit
+                                    draggingCurtain = viewMode == CompareViewMode.CURTAIN && (abs(start.x - curtainX) < 64f || zoom <= 1.05f)
                                 },
                                 onDragEnd = { draggingCurtain = false },
                                 onDragCancel = { draggingCurtain = false }
                             ) { change, drag ->
                                 change.consume()
                                 if (draggingCurtain) {
+                                    introDone = true
                                     splitFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
-                                } else {
-                                    panOffset = Offset(panOffset.x + drag.x, panOffset.y + drag.y)
+                                } else if (zoom > 1.01f) {
+                                    val maxPanX = size.width * (zoom - 1f) * 0.5f
+                                    val maxPanY = size.height * (zoom - 1f) * 0.5f
+                                    panOffset = Offset(
+                                        (panOffset.x + drag.x).coerceIn(-maxPanX, maxPanX),
+                                        (panOffset.y + drag.y).coerceIn(-maxPanY, maxPanY)
+                                    )
                                 }
                             }
                         }
@@ -205,39 +236,52 @@ fun DesktopImageCompareDialog(
                                 translationY = panOffset.y
                             }
 
-                        Image(
-                            bitmap = enhancedBitmap,
-                            contentDescription = "Depois",
-                            contentScale = ContentScale.Fit,
-                            modifier = transformMod
-                        )
+                        if (viewMode == CompareViewMode.AFTER || viewMode == CompareViewMode.CURTAIN) {
+                            Image(
+                                bitmap = enhancedBitmap,
+                                contentDescription = "Depois",
+                                contentScale = ContentScale.Fit,
+                                modifier = transformMod
+                            )
+                        }
 
-                        Image(
-                            bitmap = origBitmap,
-                            contentDescription = "Antes",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .drawWithContent {
-                                    clipRect(right = size.width * splitFraction) {
-                                        this@drawWithContent.drawContent()
+                        if (viewMode == CompareViewMode.BEFORE) {
+                            Image(
+                                bitmap = origBitmap,
+                                contentDescription = "Antes",
+                                contentScale = ContentScale.Fit,
+                                modifier = transformMod
+                            )
+                        } else if (viewMode == CompareViewMode.CURTAIN) {
+                            Image(
+                                bitmap = origBitmap,
+                                contentDescription = "Antes",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawWithContent {
+                                        clipRect(right = size.width * activeSplit) {
+                                            this@drawWithContent.drawContent()
+                                        }
                                     }
-                                }
-                                .graphicsLayer {
-                                    scaleX = zoom
-                                    scaleY = zoom
-                                    translationX = panOffset.x
-                                    translationY = panOffset.y
-                                }
-                        )
+                                    .graphicsLayer {
+                                        scaleX = zoom
+                                        scaleY = zoom
+                                        translationX = panOffset.x
+                                        translationY = panOffset.y
+                                    }
+                            )
+                        }
                     }
 
-                    val primaryColor = MaterialTheme.colorScheme.primary
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val x = size.width * splitFraction
-                        drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 3f)
-                        drawCircle(primaryColor, radius = 20f, center = Offset(x, size.height * 0.5f))
-                        drawCircle(Color.White, radius = 20f, center = Offset(x, size.height * 0.5f), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5f))
+                    if (viewMode == CompareViewMode.CURTAIN) {
+                        val primaryColor = MaterialTheme.colorScheme.primary
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val x = size.width * activeSplit
+                            drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 3f)
+                            drawCircle(primaryColor, radius = 20f, center = Offset(x, size.height * 0.5f))
+                            drawCircle(Color.White, radius = 20f, center = Offset(x, size.height * 0.5f), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5f))
+                        }
                     }
 
                     Surface(
@@ -277,11 +321,11 @@ fun DesktopImageCompareDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text("Arraste a linha para comparar - Roda do mouse para zoom (até 800%)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
                     Text("Intensidade:", style = MaterialTheme.typography.labelMedium)
-                    Slider(
+                    DesktopStudioSlider(
                         value = cfg.enhanceStrength,
                         onValueChange = { controller.updateImageAiStrength(it) },
                         valueRange = 0f..1f,

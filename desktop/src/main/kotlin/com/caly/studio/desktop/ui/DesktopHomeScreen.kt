@@ -42,6 +42,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -296,6 +297,11 @@ fun DesktopHomeScreen(
             onCreate = { name, ratio, fps, res ->
                 showNewProjectDialog = false
                 controller.createAndOpenProject(name, ratio, fps, res)
+            },
+            onCreateAndImport = { name, ratio, fps, res ->
+                val files = DesktopFilePicker.pickMediaFiles(title = "Selecionar mídia para $name")
+                showNewProjectDialog = false
+                controller.createProjectAndImport(name, ratio, fps, res, files)
             }
         )
     }
@@ -646,7 +652,8 @@ private fun ExpressiveProjectCard(
 @Composable
 private fun NewProjectExpressiveModal(
     onDismiss: () -> Unit,
-    onCreate: (String, AspectRatio, Int, ExportResolution) -> Unit
+    onCreate: (String, AspectRatio, Int, ExportResolution) -> Unit,
+    onCreateAndImport: (String, AspectRatio, Int, ExportResolution) -> Unit
 ) {
     var name by remember { mutableStateOf("Meu Vídeo") }
     var aspectRatio by remember { mutableStateOf(AspectRatio.LANDSCAPE_16_9) }
@@ -704,12 +711,20 @@ private fun NewProjectExpressiveModal(
             }
         },
         confirmButton = {
-            DesktopExpressiveButton(
-                icon = Icons.Rounded.Add,
-                label = "Criar e Abrir",
-                onClick = { onCreate(name, aspectRatio, fps, resolution) },
-                compact = true
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = { onCreate(name, aspectRatio, fps, resolution) },
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Criar Vazio")
+                }
+                DesktopExpressiveButton(
+                    icon = Icons.Rounded.VideoLibrary,
+                    label = "Criar e Importar",
+                    onClick = { onCreateAndImport(name, aspectRatio, fps, resolution) },
+                    compact = true
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

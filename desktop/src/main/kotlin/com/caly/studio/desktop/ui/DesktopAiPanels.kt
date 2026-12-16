@@ -27,19 +27,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,6 +104,7 @@ fun DesktopVoiceAiPanel(
                 },
                 detail = prog.detail,
                 progress = prog.progress,
+                isImageMode = false,
                 onCancel = { controller.cancelVoiceAi() }
             )
             return
@@ -117,7 +120,7 @@ fun DesktopVoiceAiPanel(
 
         Text("Escolha o modo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         VoiceEnhanceModel.entries.forEach { model ->
-            val downloaded = DesktopVoiceAiEngine.isModelDownloaded(model)
+            val downloaded = remember(state.modelCacheVersion, model) { DesktopVoiceAiEngine.isModelDownloaded(model) }
             val desc = when (model) {
                 VoiceEnhanceModel.STUDIO_FAST -> "Limpa barulhos do dia a dia bem rápido. Ideal para vlogs, vídeos curtos e gravações simples."
                 VoiceEnhanceModel.ULTRA_48K -> "Qualidade máxima de microfone profissional. Isola sua voz até em lugares bem barulhentos."
@@ -127,6 +130,8 @@ fun DesktopVoiceAiPanel(
                 description = desc,
                 badge = if (downloaded) "Pronto" else "${model.sizeMb} MB",
                 selected = cfg.voiceEnhanceModel == model,
+                showDelete = downloaded,
+                onDelete = { controller.deleteVoiceAiModel(model) },
                 onClick = { controller.selectVoiceAiModel(model) }
             )
         }
@@ -159,15 +164,16 @@ fun DesktopVoiceAiPanel(
             }
         }
 
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Intensidade", style = MaterialTheme.typography.labelLarge)
                 Text("${(cfg.voiceEnhanceStrength * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
-            Slider(
+            DesktopStudioSlider(
                 value = cfg.voiceEnhanceStrength,
                 onValueChange = { controller.updateVoiceAiStrength(it) },
-                valueRange = 0f..1f
+                valueRange = 0f..1f,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
@@ -249,6 +255,7 @@ fun DesktopImageAiPanel(
                 },
                 detail = prog.detail,
                 progress = prog.progress,
+                isImageMode = true,
                 onCancel = { controller.cancelImageAi() }
             )
             return
@@ -281,7 +288,7 @@ fun DesktopImageAiPanel(
 
         Text("Escolha o modo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         ImageEnhanceModel.entries.forEach { model ->
-            val downloaded = DesktopImageAiEngine.isModelDownloaded(model)
+            val downloaded = remember(state.modelCacheVersion, model) { DesktopImageAiEngine.isModelDownloaded(model) }
             val desc = when (model) {
                 ImageEnhanceModel.FAST_V3 -> "Melhora fotos e imagens em poucos segundos. Deixa mais nítido e tira serrilhados."
                 ImageEnhanceModel.ULTRA_PLKSR -> "Reconstrói texturas, rostos e detalhes finos. Melhor opção para fotos desfocadas."
@@ -292,6 +299,8 @@ fun DesktopImageAiPanel(
                 description = desc,
                 badge = if (downloaded) "Pronto" else "${model.sizeMb} MB",
                 selected = cfg.enhanceModel == model,
+                showDelete = downloaded,
+                onDelete = { controller.deleteImageAiModel(model) },
                 onClick = { controller.selectImageAiModel(model) }
             )
         }
@@ -330,15 +339,16 @@ fun DesktopImageAiPanel(
             }
         }
 
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Intensidade", style = MaterialTheme.typography.labelLarge)
                 Text("${(cfg.enhanceStrength * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
-            Slider(
+            DesktopStudioSlider(
                 value = cfg.enhanceStrength,
                 onValueChange = { controller.updateImageAiStrength(it) },
-                valueRange = 0f..1f
+                valueRange = 0f..1f,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
@@ -422,6 +432,8 @@ private fun AiModeOptionCard(
     description: String,
     badge: String,
     selected: Boolean,
+    showDelete: Boolean = false,
+    onDelete: () -> Unit = {},
     onClick: () -> Unit
 ) {
     Surface(
@@ -436,16 +448,28 @@ private fun AiModeOptionCard(
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest
-                ) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (showDelete) {
+                        IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Remover modelo baixado",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
                 }
             }
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -459,6 +483,7 @@ private fun ExpressiveLoadingPortal(
     title: String,
     detail: String,
     progress: Float,
+    isImageMode: Boolean = false,
     onCancel: () -> Unit
 ) {
     val transition = rememberInfiniteTransition()
@@ -472,13 +497,18 @@ private fun ExpressiveLoadingPortal(
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse)
     )
+    val scanPhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Reverse)
+    )
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
 
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, primary.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, primary.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -486,13 +516,10 @@ private fun ExpressiveLoadingPortal(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(modifier = Modifier.size(92.dp), contentAlignment = Alignment.Center) {
-                Canvas(modifier = Modifier.size(92.dp)) {
+            Box(modifier = Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(104.dp)) {
                     val r = size.minDimension * 0.42f * pulse
-                    drawCircle(
-                        color = primary.copy(alpha = 0.14f),
-                        radius = r
-                    )
+                    drawCircle(color = primary.copy(alpha = 0.14f), radius = r)
                     drawArc(
                         brush = Brush.sweepGradient(listOf(primary, tertiary, primary)),
                         startAngle = angle,
@@ -500,10 +527,45 @@ private fun ExpressiveLoadingPortal(
                         useCenter = false,
                         style = Stroke(width = 5f, cap = StrokeCap.Round)
                     )
+                    if (isImageMode) {
+                        val gridStep = size.width / 5f
+                        for (i in 1..4) {
+                            drawLine(primary.copy(alpha = 0.15f), Offset(gridStep * i, 14f), Offset(gridStep * i, size.height - 14f), 1f)
+                            drawLine(primary.copy(alpha = 0.15f), Offset(14f, gridStep * i), Offset(size.width - 14f, gridStep * i), 1f)
+                        }
+                        val beamY = 14f + (size.height - 28f) * scanPhase
+                        drawLine(
+                            brush = Brush.horizontalGradient(listOf(Color.Transparent, tertiary, primary, Color.Transparent)),
+                            start = Offset(14f, beamY),
+                            end = Offset(size.width - 14f, beamY),
+                            strokeWidth = 3f,
+                            cap = StrokeCap.Round
+                        )
+                    } else {
+                        val barCount = 12
+                        val baseR = size.minDimension * 0.34f
+                        for (i in 0 until barCount) {
+                            val theta = Math.toRadians((i * (360.0 / barCount)) + angle * 0.5)
+                            val wave = 0.45f + 0.55f * kotlin.math.abs(kotlin.math.sin(scanPhase * kotlin.math.PI * 2 + i * 0.7)).toFloat()
+                            val inner = baseR
+                            val outer = baseR + 10f * wave
+                            val sx = center.x + (kotlin.math.cos(theta) * inner).toFloat()
+                            val sy = center.y + (kotlin.math.sin(theta) * inner).toFloat()
+                            val ex = center.x + (kotlin.math.cos(theta) * outer).toFloat()
+                            val ey = center.y + (kotlin.math.sin(theta) * outer).toFloat()
+                            drawLine(
+                                color = if (i % 2 == 0) primary else tertiary,
+                                start = Offset(sx, sy),
+                                end = Offset(ex, ey),
+                                strokeWidth = 3f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
                 }
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center

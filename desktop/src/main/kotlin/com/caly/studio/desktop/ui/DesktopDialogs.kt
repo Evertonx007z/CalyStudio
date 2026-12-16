@@ -1,25 +1,25 @@
 package com.caly.studio.desktop.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -27,12 +27,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,11 +45,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.caly.studio.core.model.ExportCodec
 import com.caly.studio.core.model.ExportResolution
+import com.caly.studio.core.model.MediaKind
+import com.caly.studio.core.model.MotionPreference
 import com.caly.studio.core.model.SurfaceThemeMode
+import com.caly.studio.core.model.TrackType
 import com.caly.studio.desktop.state.DesktopStudioController
 import com.caly.studio.desktop.state.DesktopStudioState
 import com.caly.studio.desktop.theme.DesktopColorGenerator
 import com.caly.studio.engine.nativecore.CalyNativeEngine
+import java.awt.Desktop
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -59,10 +67,24 @@ fun DesktopExportDialog(
     val settings = project.exportSettings
     val prog = state.exportProgress
     val (outW, outH) = project.aspectRatio.resolveDimensions(settings.resolution.shortEdgePx)
-    val estMb = settings.estimateSizeMb(project.totalDurationMs.coerceAtLeast(1000L), hasAudio = true, aspectRatio = project.aspectRatio)
+    val hasActiveAudio = project.tracks.any { track ->
+        !track.isMuted &&
+            track.type != TrackType.TEXT &&
+            track.type != TrackType.ADJUSTMENT &&
+            track.clips.any { !it.isMuted && (it.kind == MediaKind.VIDEO || it.kind == MediaKind.AUDIO) }
+    }
+    val estMb = settings.estimateSizeMb(project.totalDurationMs.coerceAtLeast(1000L), hasAudio = hasActiveAudio, aspectRatio = project.aspectRatio)
     val encoderLabel = when (settings.codec) {
         ExportCodec.H264 -> if (settings.preferHardware) state.hardware.h264EncoderLabel else "CPU x264"
         ExportCodec.HEVC -> if (settings.preferHardware) state.hardware.hevcEncoderLabel else "CPU x265"
+    }
+    var exportStartEpochMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(prog.isRunning) {
+        if (prog.isRunning && exportStartEpochMs == 0L) {
+            exportStartEpochMs = System.currentTimeMillis()
+        } else if (!prog.isRunning) {
+            exportStartEpochMs = 0L
+        }
     }
 
     AlertDialog(
@@ -74,24 +96,35 @@ fun DesktopExportDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier.width(480.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 if (prog.isRunning) {
+                    val elapsedSec = ((System.currentTimeMillis() - exportStartEpochMs).coerceAtLeast(0L) / 1000L).toInt()
+                    val etaSec = if (prog.progress > 0.06f) ((elapsedSec / prog.progress) * (1f - prog.progress)).roundToInt().coerceAtLeast(0) else -1
                     Text(prog.stageLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     LinearProgressIndicator(
                         progress = { prog.progress.coerceIn(0.02f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.fillMaxWidth().height(9.dp).clip(RoundedCornerShape(999.dp))
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("${(prog.progress * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Text("Encoder: ${prog.encoderLabel}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = if (etaSec >= 0) "Decorrido: ${elapsedSec}s - Restante: ~${etaSec}s" else "Decorrido: ${elapsedSec}s",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    Text("Encoder: ${prog.encoderLabel}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     return@Column
                 }
 
                 if (prog.outputFile != null) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -100,10 +133,23 @@ fun DesktopExportDialog(
                                 Text("Vídeo exportado com sucesso!", fontWeight = FontWeight.Bold)
                             }
                             Text(prog.outputFile.absolutePath, style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(onClick = { DesktopFilePicker.revealInExplorer(prog.outputFile) }) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Abrir na Pasta")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { runCatching { Desktop.getDesktop().open(prog.outputFile) } },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Assistir Vídeo")
+                                }
+                                OutlinedButton(
+                                    onClick = { DesktopFilePicker.revealInExplorer(prog.outputFile) },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Abrir na Pasta")
+                                }
                             }
                         }
                     }
@@ -111,6 +157,26 @@ fun DesktopExportDialog(
 
                 if (prog.error != null) {
                     Text(prog.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    val quickPresets = listOf(
+                        Triple("Social", ExportResolution.FHD_1080P, 30),
+                        Triple("Fluido", ExportResolution.FHD_1080P, 60),
+                        Triple("Cinema 4K", ExportResolution.UHD_4K, 24)
+                    )
+                    quickPresets.forEach { (lbl, res, fps) ->
+                        FilterChip(
+                            selected = settings.resolution == res && settings.frameRate == fps,
+                            onClick = {
+                                controller.setExportSettings(
+                                    settings.withAdaptedBitrate(resolution = res, frameRate = fps, aspectRatio = project.aspectRatio)
+                                )
+                            },
+                            label = { Text(lbl) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 Surface(
@@ -240,7 +306,10 @@ fun DesktopSettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text("Configurações do Estúdio", fontWeight = FontWeight.ExtraBold) },
         text = {
-            Column(modifier = Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier.width(480.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Superfície e Tema", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     DesktopSegmentedSelector(
@@ -275,17 +344,60 @@ fun DesktopSettingsDialog(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val currentHue = DesktopColorGenerator.extractHue(Color(prefs.seedColorArgb))
-                    Text("Matiz Personalizado", style = MaterialTheme.typography.labelMedium)
+                    val currentHue = DesktopColorGenerator.extractHue(Color(prefs.seedColorArgb)).coerceIn(0f, 359f)
+                    Text("Matiz Personalizado (${currentHue.roundToInt()}°)", style = MaterialTheme.typography.labelMedium)
                     DesktopStudioSlider(
                         value = currentHue,
                         onValueChange = { hue ->
                             controller.updatePreferences {
-                                it.copy(seedColorArgb = DesktopColorGenerator.colorFromHue(hue), useDynamicColor = false)
+                                it.copy(seedColorArgb = DesktopColorGenerator.colorFromHue(hue.coerceIn(0f, 359f)), useDynamicColor = false)
                             }
                         },
-                        valueRange = 0f..360f,
+                        valueRange = 0f..359f,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Animações e Física (Motion)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    DesktopSegmentedSelector(
+                        options = MotionPreference.entries,
+                        selected = prefs.motionPreference,
+                        labelOf = {
+                            when (it) {
+                                MotionPreference.EXPRESSIVE -> "Expressivo"
+                                MotionPreference.STANDARD -> "Padrão"
+                                MotionPreference.REDUCED -> "Reduzido"
+                            }
+                        },
+                        onSelect = { motion -> controller.updatePreferences { it.copy(motionPreference = motion) } },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Altura das Faixas na Timeline", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text("${prefs.timelineTrackHeightDp} dp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    DesktopStudioSlider(
+                        value = prefs.timelineTrackHeightDp.toFloat().coerceIn(44f, 84f),
+                        onValueChange = { h ->
+                            controller.updatePreferences { it.copy(timelineTrackHeightDp = h.roundToInt().coerceIn(44, 84)) }
+                        },
+                        valueRange = 44f..84f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Exibir Guias Seguras por padrão", style = MaterialTheme.typography.labelLarge)
+                    Switch(
+                        checked = prefs.showSafeGuides,
+                        onCheckedChange = { show ->
+                            if (state.showSafeGuides != show) controller.toggleSafeGuides()
+                            else controller.updatePreferences { it.copy(showSafeGuides = show) }
+                        }
                     )
                 }
 

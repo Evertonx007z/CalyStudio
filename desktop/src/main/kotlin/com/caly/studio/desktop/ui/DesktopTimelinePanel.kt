@@ -59,16 +59,21 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -134,6 +139,14 @@ private class DesktopClipDragController {
     var hoveredAudioTrackId by mutableStateOf<String?>(null)
 }
 
+private data class PendingVideoToAudioDrop(
+    val clipId: String,
+    val clipName: String,
+    val targetAudioTrackId: String,
+    val targetTrackName: String,
+    val desiredStartMs: Long
+)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun DesktopTimelinePanel(
@@ -146,18 +159,34 @@ fun DesktopTimelinePanel(
     val vScroll = rememberScrollState()
     val dragController = remember { DesktopClipDragController() }
     var showAddTrackMenu by remember { mutableStateOf(false) }
+    var pendingAudioDrop by remember { mutableStateOf<PendingVideoToAudioDrop?>(null) }
 
     val pps = state.pixelsPerSecond.coerceIn(24f, 320f)
     val density = LocalDensity.current
     val totalTimelineMs = max(project.totalDurationMs + 15_000L, 45_000L)
     val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() }
     val trackHeaderWidth = 178.dp
-    val trackHeight = 56.dp
+    val trackHeight = state.preferences.timelineTrackHeightDp.coerceIn(44, 84).dp
     val trackSpacing = 6.dp
     val trackHeightPx = with(density) { trackHeight.toPx() }
     val trackSpacingPx = with(density) { trackSpacing.toPx() }
     val trackStridePx = trackHeightPx + trackSpacingPx
     val totalTracksHeightDp = (trackHeight + trackSpacing) * project.tracks.size + 12.dp
+
+    LaunchedEffect(state.playheadMs, state.isPlaying, pps) {
+        if (state.isPlaying) {
+            val playheadX = ((state.playheadMs / 1000f) * pps).roundToInt()
+            val viewportW = hScroll.viewportSize
+            if (viewportW > 0) {
+                val rightBound = hScroll.value + viewportW - 96
+                if (playheadX > rightBound) {
+                    hScroll.scrollTo((playheadX - viewportW / 4).coerceAtLeast(0))
+                } else if (playheadX < hScroll.value) {
+                    hScroll.scrollTo((playheadX - 64).coerceAtLeast(0))
+                }
+            }
+        }
+    }
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
@@ -370,22 +399,25 @@ fun DesktopTimelinePanel(
                                 project.tracks.forEachIndexed { trackIndex, track ->
                                     val trackTopPx = topPadPx + trackIndex * trackStridePx
                                     track.clips.forEach { clip ->
-                                        DesktopDraggableClipBlock(
-                                            clip = clip,
-                                            track = track,
-                                            trackIndex = trackIndex,
-                                            allTracks = project.tracks,
-                                            isSelected = clip.id == state.selectedClipId,
-                                            trackTopPx = trackTopPx,
-                                            trackHeight = trackHeight,
-                                            trackStridePx = trackStridePx,
-                                            pps = pps,
-                                            playheadMsProvider = { state.playheadMs },
-                                            thumbnails = state.clipThumbnails[clip.id].orEmpty(),
-                                            waveform = state.clipWaveforms[clip.id],
-                                            dragController = dragController,
-                                            controller = controller
-                                        )
+                                        key(clip.id) {
+                                            DesktopDraggableClipBlock(
+                                                clip = clip,
+                                                track = track,
+                                                trackIndex = trackIndex,
+                                                allTracks = project.tracks,
+                                                isSelected = clip.id == state.selectedClipId,
+                                                trackTopPx = trackTopPx,
+                                                trackHeight = trackHeight,
+                                                trackStridePx = trackStridePx,
+                                                pps = pps,
+                                                playheadMsProvider = { state.playheadMs },
+                                                thumbnails = state.clipThumbnails[clip.id].orEmpty(),
+                                                waveform = state.clipWaveforms[clip.id],
+                                                dragController = dragController,
+                                                controller = controller,
+                                                onRequestVideoToAudioDrop = { drop -> pendingAudioDrop = drop }
+                                            )
+                                        }
                                     }
                                 }
 
@@ -486,6 +518,58 @@ fun DesktopTimelinePanel(
             }
         }
     }
+    pendingAudioDrop?.let { drop ->
+        AlertDialog(
+            onDismissRequest = { pendingAudioDrop = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Extrair Áudio do Vídeo", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "O que deseja fazer com \"${drop.clipName}\" ao soltar em ${drop.targetTrackName}?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        controller.convertVideoClipToAudio(
+                            clipId = drop.clipId,
+                            targetAudioTrackId = drop.targetAudioTrackId,
+                            desiredStartMs = drop.desiredStartMs,
+                            keepOriginalVideoMuted = true
+                        )
+                        pendingAudioDrop = null
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Extrair e silenciar vídeo")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            controller.convertVideoClipToAudio(
+                                clipId = drop.clipId,
+                                targetAudioTrackId = drop.targetAudioTrackId,
+                                desiredStartMs = drop.desiredStartMs,
+                                keepOriginalVideoMuted = false
+                            )
+                            pendingAudioDrop = null
+                        },
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Converter só em áudio")
+                    }
+                    TextButton(onClick = { pendingAudioDrop = null }) {
+                        Text("Cancelar")
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -503,7 +587,8 @@ private fun DesktopDraggableClipBlock(
     thumbnails: List<ImageBitmap>,
     waveform: FloatArray?,
     dragController: DesktopClipDragController,
-    controller: DesktopStudioController
+    controller: DesktopStudioController,
+    onRequestVideoToAudioDrop: (PendingVideoToAudioDrop) -> Unit
 ) {
     val prefs = LocalDesktopPreferences.current
     val density = LocalDensity.current
@@ -575,6 +660,7 @@ private fun DesktopDraggableClipBlock(
                         onDragStart = {
                             if (latestTrack.isLocked) return@detectDragGestures
                             controller.selectClip(latestClip.id)
+                            controller.beginTransientEdit()
                             dragController.originStartMs = latestClip.startPositionMs
                             dragController.originTrackIndex = latestTrackIndex
                             dragController.targetTrackId = latestTrack.id
@@ -587,6 +673,7 @@ private fun DesktopDraggableClipBlock(
                             dragController.activeClipId = null
                             dragController.hoveredAudioTrackId = null
                             controller.clearSnapGuide()
+                            controller.commitTransientEdit()
                         },
                         onDragEnd = {
                             if (dragController.activeClipId != latestClip.id) return@detectDragGestures
@@ -597,7 +684,17 @@ private fun DesktopDraggableClipBlock(
                             dragController.hoveredAudioTrackId = null
                             controller.clearSnapGuide()
                             if (hoveredAudioId != null && latestClip.kind == MediaKind.VIDEO) {
-                                controller.convertVideoClipToAudio(latestClip.id, hoveredAudioId, desiredStartMs, keepOriginalVideoMuted = true)
+                                controller.commitTransientEdit()
+                                val targetAudio = latestAllTracks.firstOrNull { it.id == hoveredAudioId }
+                                onRequestVideoToAudioDrop(
+                                    PendingVideoToAudioDrop(
+                                        clipId = latestClip.id,
+                                        clipName = latestClip.displayName,
+                                        targetAudioTrackId = hoveredAudioId,
+                                        targetTrackName = targetAudio?.name ?: "Áudio",
+                                        desiredStartMs = desiredStartMs
+                                    )
+                                )
                             } else {
                                 controller.moveClip(latestClip.id, targetId, desiredStartMs, commitHistory = true)
                             }
@@ -655,13 +752,23 @@ private fun DesktopDraggableClipBlock(
                 }
             }
 
-            if (clip.kind == MediaKind.AUDIO) {
+            if (clip.kind == MediaKind.AUDIO || clip.kind == MediaKind.VIDEO) {
                 val cfg = clip.audioConfig
-                if (cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L) {
+                if (cfg.fadeInMs > 0L || cfg.fadeOutMs > 0L || cfg.beatMarkersMs.isNotEmpty()) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val durMs = clip.timelineDurationMs.coerceAtLeast(1L)
-                        if (cfg.fadeInMs > 0L) {
+                        if (clip.kind == MediaKind.AUDIO && cfg.fadeInMs > 0L) {
                             val fadeW = (size.width * (cfg.fadeInMs.toFloat() / durMs)).coerceIn(4f, size.width)
+                            val fillPath = Path().apply {
+                                moveTo(0f, 0f)
+                                lineTo(fadeW, 0f)
+                                for (s in 14 downTo 0) {
+                                    val f = s / 14f
+                                    lineTo(fadeW * f, size.height * (1f - cfg.fadeCurve.evaluate(f)))
+                                }
+                                close()
+                            }
+                            drawPath(fillPath, Color.Black.copy(alpha = 0.36f))
                             val linePath = Path().apply {
                                 for (s in 0..14) {
                                     val f = s / 14f
@@ -672,9 +779,20 @@ private fun DesktopDraggableClipBlock(
                             }
                             drawPath(linePath, Color.White.copy(alpha = 0.88f), style = Stroke(width = 1.8.dp.toPx()))
                         }
-                        if (cfg.fadeOutMs > 0L) {
+                        if (clip.kind == MediaKind.AUDIO && cfg.fadeOutMs > 0L) {
                             val fadeW = (size.width * (cfg.fadeOutMs.toFloat() / durMs)).coerceIn(4f, size.width)
                             val startX = size.width - fadeW
+                            val fillPath = Path().apply {
+                                moveTo(startX, 0f)
+                                lineTo(size.width, 0f)
+                                lineTo(size.width, size.height)
+                                for (s in 14 downTo 0) {
+                                    val f = s / 14f
+                                    lineTo(startX + fadeW * f, size.height * (1f - cfg.fadeCurve.evaluate(1f - f)))
+                                }
+                                close()
+                            }
+                            drawPath(fillPath, Color.Black.copy(alpha = 0.36f))
                             val linePath = Path().apply {
                                 for (s in 0..14) {
                                     val f = s / 14f
@@ -684,6 +802,23 @@ private fun DesktopDraggableClipBlock(
                                 }
                             }
                             drawPath(linePath, Color.White.copy(alpha = 0.88f), style = Stroke(width = 1.8.dp.toPx()))
+                        }
+                        if (cfg.beatMarkersMs.isNotEmpty()) {
+                            val beatColor = Color(0xFFFFD54F)
+                            val r = 3.5.dp.toPx()
+                            val cy = size.height - 7.dp.toPx()
+                            cfg.beatMarkersMs.forEach { beatMs ->
+                                val bx = ((beatMs / 1000f) * pps).coerceIn(2f, size.width - 2f)
+                                drawLine(beatColor.copy(alpha = 0.38f), Offset(bx, 0f), Offset(bx, size.height), 1.dp.toPx())
+                                val diamond = Path().apply {
+                                    moveTo(bx, cy - r)
+                                    lineTo(bx + r, cy)
+                                    lineTo(bx, cy + r)
+                                    lineTo(bx - r, cy)
+                                    close()
+                                }
+                                drawPath(diamond, beatColor)
+                            }
                         }
                     }
                 }
@@ -747,9 +882,9 @@ private fun DesktopDraggableClipBlock(
                     .background(MaterialTheme.colorScheme.primary)
                     .pointerInput(clip.id, pps) {
                         detectHorizontalDragGestures(
-                            onDragStart = { leftRem = 0f },
-                            onDragEnd = { leftRem = 0f; controller.trimClipStart(latestClip.id, 0L, commitHistory = true) },
-                            onDragCancel = { leftRem = 0f; controller.trimClipStart(latestClip.id, 0L, commitHistory = true) }
+                            onDragStart = { leftRem = 0f; controller.beginTransientEdit() },
+                            onDragEnd = { leftRem = 0f; controller.commitTransientEdit() },
+                            onDragCancel = { leftRem = 0f; controller.commitTransientEdit() }
                         ) { change, drag ->
                             change.consume()
                             leftRem += drag
@@ -775,9 +910,9 @@ private fun DesktopDraggableClipBlock(
                     .background(MaterialTheme.colorScheme.primary)
                     .pointerInput(clip.id, pps) {
                         detectHorizontalDragGestures(
-                            onDragStart = { rightRem = 0f },
-                            onDragEnd = { rightRem = 0f; controller.trimClipEnd(latestClip.id, 0L, commitHistory = true) },
-                            onDragCancel = { rightRem = 0f; controller.trimClipEnd(latestClip.id, 0L, commitHistory = true) }
+                            onDragStart = { rightRem = 0f; controller.beginTransientEdit() },
+                            onDragEnd = { rightRem = 0f; controller.commitTransientEdit() },
+                            onDragCancel = { rightRem = 0f; controller.commitTransientEdit() }
                         ) { change, drag ->
                             change.consume()
                             rightRem += drag

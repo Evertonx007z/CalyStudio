@@ -48,8 +48,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +99,16 @@ fun DesktopPreviewMonitor(
     var showRatioMenu by remember { mutableStateOf(false) }
     var snapCenterX by remember { mutableStateOf(false) }
     var snapCenterY by remember { mutableStateOf(false) }
+    var activeHudLabel by remember { mutableStateOf<String?>(null) }
+    var activeHandleMode by remember { mutableStateOf(0) }
+    var dragStartScale by remember { mutableFloatStateOf(1f) }
+    var dragStartDist by remember { mutableFloatStateOf(1f) }
+    var dragStartAngle by remember { mutableFloatStateOf(0f) }
+    var dragStartRot by remember { mutableFloatStateOf(0f) }
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
+
+    val latestState by rememberUpdatedState(state)
 
     Surface(
         modifier = modifier,
@@ -117,78 +129,246 @@ fun DesktopPreviewMonitor(
                 val availW = constraints.maxWidth.toFloat().coerceAtLeast(64f)
                 val availH = constraints.maxHeight.toFloat().coerceAtLeast(64f)
                 val targetRatio = project.aspectRatio.ratio
-                val fittedW: Float
-                val fittedH: Float
+                val baseW: Float
+                val baseH: Float
                 if (availW / availH > targetRatio) {
-                    fittedH = availH * state.previewZoom.coerceIn(0.4f, 1.8f)
-                    fittedW = fittedH * targetRatio
+                    baseH = availH
+                    baseW = baseH * targetRatio
                 } else {
-                    fittedW = availW * state.previewZoom.coerceIn(0.4f, 1.8f)
-                    fittedH = fittedW / targetRatio
+                    baseW = availW
+                    baseH = baseW / targetRatio
                 }
 
-                val stageW = fittedW.coerceAtMost(availW)
-                val stageH = fittedH.coerceAtMost(availH)
-
+                val zoom = state.previewZoom.coerceIn(0.4f, 2.5f)
                 val density = LocalDensity.current
-                val stageWDp = with(density) { stageW.toDp() }
-                val stageHDp = with(density) { stageH.toDp() }
+                val stageWDp = with(density) { baseW.toDp() }
+                val stageHDp = with(density) { baseH.toDp() }
                 val primaryColor = MaterialTheme.colorScheme.primary
+
+                val timeMs = state.playheadMs
+                val allowEnd = !state.isPlaying
+                val visualTracks = remember(project.tracks) {
+                    project.tracks
+                        .filter { it.isVisible && (it.type == TrackType.VIDEO || it.type == TrackType.OVERLAY || it.type == TrackType.TEXT) }
+                        .sortedBy {
+                            when (it.type) {
+                                TrackType.VIDEO -> 0
+                                TrackType.OVERLAY -> 1
+                                TrackType.TEXT -> 2
+                                else -> 3
+                            }
+                        }
+                }
+
+                fun activeClipOnTrack(clips: List<com.caly.studio.core.model.Clip>): com.caly.studio.core.model.Clip? {
+                    return clips.firstOrNull {
+                        timeMs in it.startPositionMs until it.endPositionMs ||
+                            (allowEnd && timeMs > 0L && timeMs == it.endPositionMs)
+                    }
+                }
 
                 Box(
                     modifier = Modifier
                         .size(stageWDp, stageHDp)
+                        .graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                        }
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.Black)
-                        .pointerInput(state.selectedClipId, stageW, stageH) {
+                        .pointerInput(baseW, baseH) {
                             detectDragGestures(
-                                onDragEnd = { snapCenterX = false; snapCenterY = false },
-                                onDragCancel = { snapCenterX = false; snapCenterY = false }
+                                onDragStart = { startPos ->
+                                    val st = latestState
+                                    val sel = st.selectedClip
+                                    if (sel == null || sel.kind == MediaKind.AUDIO) {
+                                        activeHandleMode = 0
+                                        return@detectDragGestures
+                                    }
+                                    controller.beginTransientEdit()
+                                    val localMs = (st.playheadMs - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
+                                    val tr = sel.evaluateTransformAt(localMs)
+                                    val cx = baseW * (0.5f + tr.translationX)
+                                    val cy = baseH * (0.5f + tr.translationY)
+                                    val boxHalfW: Float
+                                    val boxHalfH: Float
+                                    if (sel.kind == MediaKind.TEXT && sel.textConfig != null) {
+                                        val b = DesktopTextRenderer.measureTextBounds(sel.textConfig!!, baseW, baseH)
+                                        boxHalfW = b.boxWidthPx * tr.scale * 0.5f
+                                        boxHalfH = b.boxHeightPx * tr.scale * 0.5f
+                                    } else {
+                                        val fr = st.activeVisualFrames[sel.id]
+                                        val iw = (fr?.width ?: sel.width).toFloat().coerceAtLeast(1f)
+                                        val ih = (fr?.height ?: sel.height).toFloat().coerceAtLeast(1f)
+                                        val fit = if (tr.scaleMode == VideoScaleMode.FILL) max(baseW / iw, baseH / ih) else min(baseW / iw, baseH / ih)
+                                        boxHalfW = iw * fit * tr.scale * 0.5f
+                                        boxHalfH = ih * fit * tr.scale * 0.5f
+                                    }
+                                    val rad = -Math.toRadians(tr.rotationDegrees.toDouble())
+                                    val dx = startPos.x - cx
+                                    val dy = startPos.y - cy
+                                    val rx = (dx * kotlin.math.cos(rad) - dy * kotlin.math.sin(rad)).toFloat()
+                                    val ry = (dx * kotlin.math.sin(rad) + dy * kotlin.math.cos(rad)).toFloat()
+
+                                    val rotKnobDist = kotlin.math.hypot((rx).toDouble(), (ry + boxHalfH + 26f).toDouble()).toFloat()
+                                    val corners = listOf(
+                                        Offset(-boxHalfW, -boxHalfH),
+                                        Offset(boxHalfW, -boxHalfH),
+                                        Offset(-boxHalfW, boxHalfH),
+                                        Offset(boxHalfW, boxHalfH)
+                                    )
+                                    val nearCorner = corners.any { kotlin.math.hypot((rx - it.x).toDouble(), (ry - it.y).toDouble()) <= 20.0 }
+                                    activeHandleMode = when {
+                                        rotKnobDist <= 20f -> 3
+                                        nearCorner -> 2
+                                        else -> 1
+                                    }
+                                    dragStartScale = tr.scale
+                                    dragStartDist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(12f)
+                                    dragStartAngle = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                                    dragStartRot = tr.rotationDegrees
+                                    dragAccumX = startPos.x
+                                    dragAccumY = startPos.y
+                                },
+                                onDragEnd = {
+                                    snapCenterX = false
+                                    snapCenterY = false
+                                    activeHudLabel = null
+                                    activeHandleMode = 0
+                                    controller.commitTransientEdit()
+                                },
+                                onDragCancel = {
+                                    snapCenterX = false
+                                    snapCenterY = false
+                                    activeHudLabel = null
+                                    activeHandleMode = 0
+                                    controller.commitTransientEdit()
+                                }
                             ) { change, dragAmount ->
                                 change.consume()
-                                val sel = state.selectedClip ?: return@detectDragGestures
-                                if (sel.kind == MediaKind.AUDIO) return@detectDragGestures
-                                val dxNorm = dragAmount.x / stageW.coerceAtLeast(1f)
-                                val dyNorm = dragAmount.y / stageH.coerceAtLeast(1f)
-                                controller.updateSelectedClipTransform(recordHistory = false) { tr ->
-                                    var nx = (tr.translationX + dxNorm).coerceIn(-1.4f, 1.4f)
-                                    var ny = (tr.translationY + dyNorm).coerceIn(-1.4f, 1.4f)
-                                    if (abs(nx) < 0.015f) {
-                                        nx = 0f
-                                        snapCenterX = true
-                                    } else snapCenterX = false
-                                    if (abs(ny) < 0.015f) {
-                                        ny = 0f
-                                        snapCenterY = true
-                                    } else snapCenterY = false
-                                    tr.copy(translationX = nx, translationY = ny)
+                                val st = latestState
+                                val sel = st.selectedClip ?: return@detectDragGestures
+                                if (sel.kind == MediaKind.AUDIO || activeHandleMode == 0) return@detectDragGestures
+                                dragAccumX += dragAmount.x
+                                dragAccumY += dragAmount.y
+                                val localMs = (st.playheadMs - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
+                                val curTr = sel.evaluateTransformAt(localMs)
+                                val cx = baseW * (0.5f + curTr.translationX)
+                                val cy = baseH * (0.5f + curTr.translationY)
+
+                                when (activeHandleMode) {
+                                    1 -> {
+                                        val dxNorm = dragAmount.x / baseW.coerceAtLeast(1f)
+                                        val dyNorm = dragAmount.y / baseH.coerceAtLeast(1f)
+                                        controller.updateSelectedClipTransform(recordHistory = false) { tr ->
+                                            var nx = (tr.translationX + dxNorm).coerceIn(-1.4f, 1.4f)
+                                            var ny = (tr.translationY + dyNorm).coerceIn(-1.4f, 1.4f)
+                                            if (abs(nx) < 0.015f) {
+                                                nx = 0f
+                                                snapCenterX = true
+                                            } else snapCenterX = false
+                                            if (abs(ny) < 0.015f) {
+                                                ny = 0f
+                                                snapCenterY = true
+                                            } else snapCenterY = false
+                                            activeHudLabel = "X ${(nx * 100).roundToInt()}%  Y ${(ny * 100).roundToInt()}%"
+                                            tr.copy(translationX = nx, translationY = ny)
+                                        }
+                                    }
+                                    2 -> {
+                                        val curDist = kotlin.math.hypot((dragAccumX - cx).toDouble(), (dragAccumY - cy).toDouble()).toFloat()
+                                        val nextScale = (dragStartScale * (curDist / dragStartDist)).coerceIn(0.15f, 3.5f)
+                                        activeHudLabel = "${(nextScale * 100).roundToInt()}%"
+                                        controller.updateSelectedClipTransform(recordHistory = false) { tr ->
+                                            tr.copy(scale = nextScale)
+                                        }
+                                    }
+                                    3 -> {
+                                        val curAngle = Math.toDegrees(kotlin.math.atan2((dragAccumY - cy).toDouble(), (dragAccumX - cx).toDouble())).toFloat()
+                                        var nextRot = dragStartRot + (curAngle - dragStartAngle)
+                                        while (nextRot > 180f) nextRot -= 360f
+                                        while (nextRot < -180f) nextRot += 360f
+                                        val snapTargets = listOf(-180f, -90f, 0f, 90f, 180f)
+                                        for (t in snapTargets) {
+                                            if (abs(nextRot - t) < 3.5f) {
+                                                nextRot = t
+                                                break
+                                            }
+                                        }
+                                        activeHudLabel = "${nextRot.roundToInt()}°"
+                                        controller.updateSelectedClipTransform(recordHistory = false) { tr ->
+                                            tr.copy(rotationDegrees = nextRot)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        .pointerInput(state.selectedClipId) {
+                        .pointerInput(baseW, baseH) {
                             detectTapGestures(
+                                onTap = { tapPos ->
+                                    val st = latestState
+                                    val proj = st.activeProject ?: return@detectTapGestures
+                                    val tMs = st.playheadMs
+                                    val orderedTopDown = proj.tracks
+                                        .filter { it.isVisible && (it.type == TrackType.TEXT || it.type == TrackType.OVERLAY || it.type == TrackType.VIDEO) }
+                                        .sortedByDescending {
+                                            when (it.type) {
+                                                TrackType.TEXT -> 2
+                                                TrackType.OVERLAY -> 1
+                                                TrackType.VIDEO -> 0
+                                                else -> -1
+                                            }
+                                        }
+                                    var pickedId: String? = null
+                                    for (tr in orderedTopDown) {
+                                        val c = tr.clips.firstOrNull {
+                                            tMs in it.startPositionMs until it.endPositionMs ||
+                                                (!st.isPlaying && tMs > 0L && tMs == it.endPositionMs)
+                                        } ?: continue
+                                        val lMs = (tMs - c.startPositionMs).coerceIn(0L, c.timelineDurationMs)
+                                        val tf = c.evaluateTransformAt(lMs)
+                                        val cx = baseW * (0.5f + tf.translationX)
+                                        val cy = baseH * (0.5f + tf.translationY)
+                                        val hw: Float
+                                        val hh: Float
+                                        if (c.kind == MediaKind.TEXT && c.textConfig != null) {
+                                            val b = DesktopTextRenderer.measureTextBounds(c.textConfig!!, baseW, baseH)
+                                            hw = b.boxWidthPx * tf.scale * 0.5f + 12f
+                                            hh = b.boxHeightPx * tf.scale * 0.5f + 12f
+                                        } else {
+                                            val fr = st.activeVisualFrames[c.id]
+                                            val iw = (fr?.width ?: c.width).toFloat().coerceAtLeast(1f)
+                                            val ih = (fr?.height ?: c.height).toFloat().coerceAtLeast(1f)
+                                            val fit = if (tf.scaleMode == VideoScaleMode.FILL) max(baseW / iw, baseH / ih) else min(baseW / iw, baseH / ih)
+                                            hw = iw * fit * tf.scale * 0.5f
+                                            hh = ih * fit * tf.scale * 0.5f
+                                        }
+                                        val rad = -Math.toRadians(tf.rotationDegrees.toDouble())
+                                        val dx = tapPos.x - cx
+                                        val dy = tapPos.y - cy
+                                        val rx = (dx * kotlin.math.cos(rad) - dy * kotlin.math.sin(rad)).toFloat()
+                                        val ry = (dx * kotlin.math.sin(rad) + dy * kotlin.math.cos(rad)).toFloat()
+                                        if (abs(rx) <= hw && abs(ry) <= hh) {
+                                            pickedId = c.id
+                                            break
+                                        }
+                                    }
+                                    if (pickedId != null) {
+                                        controller.selectClip(pickedId)
+                                    }
+                                },
                                 onDoubleTap = {
-                                    if (state.selectedClip?.kind == MediaKind.TEXT) {
+                                    if (latestState.selectedClip?.kind == MediaKind.TEXT) {
                                         controller.setInspectorTab(DesktopInspectorTab.TEXT)
+                                    } else if (latestState.selectedClip != null) {
+                                        controller.updateSelectedClipTransform(recordHistory = true) {
+                                            com.caly.studio.core.model.ClipTransform(scaleMode = it.scaleMode)
+                                        }
                                     }
                                 }
                             )
                         }
                 ) {
-                    val timeMs = state.playheadMs
-                    val visualTracks = remember(project.tracks) {
-                        project.tracks
-                            .filter { it.isVisible && (it.type == TrackType.VIDEO || it.type == TrackType.OVERLAY || it.type == TrackType.TEXT) }
-                            .sortedBy {
-                                when (it.type) {
-                                    TrackType.VIDEO -> 0
-                                    TrackType.OVERLAY -> 1
-                                    TrackType.TEXT -> 2
-                                    else -> 3
-                                }
-                            }
-                    }
-
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val cw = size.width
                         val ch = size.height
@@ -197,7 +377,7 @@ fun DesktopPreviewMonitor(
                             val layerPaint = Paint().apply { isAntiAlias = true }
 
                             for (track in visualTracks) {
-                                val clip = track.clips.firstOrNull { timeMs in it.startPositionMs until it.endPositionMs } ?: continue
+                                val clip = activeClipOnTrack(track.clips) ?: continue
                                 val localMs = (timeMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
 
                                 if (clip.kind == MediaKind.TEXT) {
@@ -215,18 +395,7 @@ fun DesktopPreviewMonitor(
                                         val by = ch * (0.5f + tr.translationY)
                                         val bw = bounds.boxWidthPx * tr.scale
                                         val bh = bounds.boxHeightPx * tr.scale
-                                        val borderPaint = Paint().apply {
-                                            isAntiAlias = true
-                                            mode = PaintMode.STROKE
-                                            strokeWidth = 2f
-                                            color = 0xFF7C4DFF.toInt()
-                                        }
-                                        skCanvas.save()
-                                        skCanvas.translate(bx, by)
-                                        skCanvas.rotate(tr.rotationDegrees)
-                                        skCanvas.drawRect(Rect.makeLTRB(-bw * 0.5f, -bh * 0.5f, bw * 0.5f, bh * 0.5f), borderPaint)
-                                        skCanvas.restore()
-                                        borderPaint.close()
+                                        drawSelectionGizmo(skCanvas, bx, by, bw, bh, tr.rotationDegrees, 0xFF7C4DFF.toInt())
                                     }
                                 } else {
                                     val frame = state.activeVisualFrames[clip.id] ?: continue
@@ -251,6 +420,7 @@ fun DesktopPreviewMonitor(
 
                                     layerPaint.alpha = (transform.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
                                     layerPaint.colorFilter = cf
+                                    val dstRect = Rect.makeLTRB(-dw * 0.5f, -dh * 0.5f, dw * 0.5f, dh * 0.5f)
 
                                     skCanvas.save()
                                     skCanvas.translate(cx, cy)
@@ -259,20 +429,24 @@ fun DesktopPreviewMonitor(
                                     skCanvas.drawImageRect(
                                         image = skImg,
                                         src = Rect.makeWH(iw, ih),
-                                        dst = Rect.makeLTRB(-dw * 0.5f, -dh * 0.5f, dw * 0.5f, dh * 0.5f),
+                                        dst = dstRect,
                                         paint = layerPaint
                                     )
-                                    if (clip.id == state.selectedClipId && track.type == TrackType.OVERLAY) {
-                                        val selPaint = Paint().apply {
-                                            isAntiAlias = true
-                                            mode = PaintMode.STROKE
-                                            strokeWidth = 2.5f / transform.scale.coerceAtLeast(0.2f)
-                                            color = 0xFF00E5FF.toInt()
-                                        }
-                                        skCanvas.drawRect(Rect.makeLTRB(-dw * 0.5f, -dh * 0.5f, dw * 0.5f, dh * 0.5f), selPaint)
-                                        selPaint.close()
-                                    }
+                                    DesktopExportEngine.drawClipVignette(skCanvas, dstRect, grade.vignette, transform.opacity)
                                     skCanvas.restore()
+
+                                    if (clip.id == state.selectedClipId) {
+                                        val gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else 0xFFB388FF.toInt()
+                                        drawSelectionGizmo(
+                                            skCanvas = skCanvas,
+                                            cx = cx,
+                                            cy = cy,
+                                            bw = dw * transform.scale,
+                                            bh = dh * transform.scale,
+                                            rotationDeg = transform.rotationDegrees,
+                                            accentArgb = gizmoColor
+                                        )
+                                    }
 
                                     layerPaint.colorFilter = null
                                     cf?.close()
@@ -291,6 +465,24 @@ fun DesktopPreviewMonitor(
                         }
                         if (snapCenterX) drawLine(primaryColor, Offset(cw * 0.5f, 0f), Offset(cw * 0.5f, ch), 1.5f)
                         if (snapCenterY) drawLine(primaryColor, Offset(0f, ch * 0.5f), Offset(cw, ch * 0.5f), 1.5f)
+                    }
+
+                    activeHudLabel?.let { hud ->
+                        Surface(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xCC0D0A18),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                        ) {
+                            Text(
+                                text = hud,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
                     }
 
                     if (project.clipCount == 0) {
@@ -436,4 +628,55 @@ fun DesktopPreviewMonitor(
             }
         }
     }
+}
+
+private fun drawSelectionGizmo(
+    skCanvas: org.jetbrains.skia.Canvas,
+    cx: Float,
+    cy: Float,
+    bw: Float,
+    bh: Float,
+    rotationDeg: Float,
+    accentArgb: Int
+) {
+    val hw = (bw * 0.5f).coerceAtLeast(12f)
+    val hh = (bh * 0.5f).coerceAtLeast(12f)
+    val borderPaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.STROKE
+        strokeWidth = 2f
+        color = accentArgb
+    }
+    val handleFill = Paint().apply {
+        isAntiAlias = true
+        color = 0xFFFFFFFF.toInt()
+    }
+    val handleStroke = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.STROKE
+        strokeWidth = 2f
+        color = accentArgb
+    }
+    skCanvas.save()
+    skCanvas.translate(cx, cy)
+    skCanvas.rotate(rotationDeg)
+    skCanvas.drawRect(Rect.makeLTRB(-hw, -hh, hw, hh), borderPaint)
+    val corners = arrayOf(
+        -hw to -hh,
+        hw to -hh,
+        -hw to hh,
+        hw to hh
+    )
+    for ((x, y) in corners) {
+        skCanvas.drawCircle(x, y, 5.5f, handleFill)
+        skCanvas.drawCircle(x, y, 5.5f, handleStroke)
+    }
+    val knobY = -hh - 26f
+    skCanvas.drawLine(0f, -hh, 0f, knobY + 6f, borderPaint)
+    skCanvas.drawCircle(0f, knobY, 6.5f, handleFill)
+    skCanvas.drawCircle(0f, knobY, 6.5f, handleStroke)
+    skCanvas.restore()
+    borderPaint.close()
+    handleFill.close()
+    handleStroke.close()
 }
