@@ -125,7 +125,7 @@ fun main(args: Array<String>) = application {
                     }
                 }
             }
-            if (st.showExportDialog || st.showSettingsDialog || st.imageCompareClipId != null) {
+            if (st.showExportDialog || st.showSettingsDialog || st.imageCompareClipId != null || st.isTextInputFocused) {
                 return@Window false
             }
             when {

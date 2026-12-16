@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -490,8 +491,15 @@ fun DesktopStudioSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     valueRange: ClosedFloatingPointRange<Float>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDragStart: () -> Unit = {},
+    onValueChangeFinished: () -> Unit = {}
 ) {
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestRange by rememberUpdatedState(valueRange)
+
     val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)).coerceIn(0f, 1f)
     val primary = MaterialTheme.colorScheme.primary
     val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -506,17 +514,25 @@ fun DesktopStudioSlider(
         modifier = modifier
             .height(22.dp)
             .hoverable(interaction)
-            .pointerInput(valueRange) {
+            .pointerInput(Unit) {
                 detectTapGestures { pos ->
+                    val r = latestRange
                     val f = (pos.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                    latestOnDragStart()
+                    latestOnValueChange(r.start + f * (r.endInclusive - r.start))
+                    latestOnFinished()
                 }
             }
-            .pointerInput(valueRange) {
-                detectHorizontalDragGestures { change, _ ->
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { latestOnDragStart() },
+                    onDragEnd = { latestOnFinished() },
+                    onDragCancel = { latestOnFinished() }
+                ) { change, _ ->
                     change.consume()
+                    val r = latestRange
                     val f = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                    latestOnValueChange(r.start + f * (r.endInclusive - r.start))
                 }
             },
         contentAlignment = Alignment.Center

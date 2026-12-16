@@ -27,6 +27,7 @@ import com.caly.studio.core.model.VoiceEnhanceModel
 import com.caly.studio.core.model.VoiceEnhancePreset
 import com.caly.studio.core.timeline.TimelineEngine
 import com.caly.studio.core.timeline.TimelineHistory
+import com.caly.studio.engine.nativecore.CalyNativeEngine
 import com.caly.studio.desktop.engine.DesktopExportEngine
 import com.caly.studio.desktop.engine.DesktopExportProgress
 import com.caly.studio.desktop.engine.DesktopHardwareCapabilities
@@ -41,6 +42,7 @@ import com.caly.studio.desktop.engine.DesktopProbedMedia
 import com.caly.studio.desktop.engine.DesktopProjectRepository
 import com.caly.studio.desktop.engine.DesktopStudioChime
 import com.caly.studio.desktop.engine.DesktopVideoEngine
+import com.caly.studio.desktop.engine.DesktopAudioDsp
 import com.caly.studio.desktop.engine.DesktopVoiceAiEngine
 import com.caly.studio.desktop.engine.DesktopVoiceAiProgress
 import com.caly.studio.desktop.engine.DesktopVoiceAiStage
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -132,6 +135,9 @@ data class DesktopStudioState(
     val imageCompareClipId: String? = null,
     val showExportDialog: Boolean = false,
     val showSettingsDialog: Boolean = false,
+    val isTextInputFocused: Boolean = false,
+    val isDetectingBeats: Boolean = false,
+    val modelCacheVersion: Int = 0,
     val exportProgress: DesktopExportProgress = DesktopExportProgress(),
     val statusToast: String? = null
 ) {
@@ -147,18 +153,27 @@ class DesktopStudioController {
     private var history: TimelineHistory? = null
 
     private val _state = MutableStateFlow(
-        DesktopStudioState(
-            preferences = prefsRepo.load(),
-            hardware = DesktopHardwareDetector.detect()
-        )
+        prefsRepo.load().let { loadedPrefs ->
+            DesktopStudioState(
+                preferences = loadedPrefs,
+                showSafeGuides = loadedPrefs.showSafeGuides,
+                hardware = DesktopHardwareDetector.detect()
+            )
+        }
     )
     val state: StateFlow<DesktopStudioState> = _state.asStateFlow()
+
+    private val historyLock = Any()
+    private var transientSnapshot: CalyProject? = null
 
     private var playbackJob: Job? = null
     private var frameDecodeJob: Job? = null
     private var saveJob: Job? = null
     private var voiceAiJob: Job? = null
+    private var voiceRemasterJob: Job? = null
     private var imageAiJob: Job? = null
+    private var imageRemasterJob: Job? = null
+    private var beatDetectJob: Job? = null
     private var exportJob: Job? = null
     private var toastJob: Job? = null
 
@@ -374,8 +389,58 @@ class DesktopStudioController {
         _state.update { it.copy(showExportDialog = show) }
     }
 
+    fun setTextInputFocused(focused: Boolean) {
+        _state.update { it.copy(isTextInputFocused = focused) }
+    }
+
     fun toggleSafeGuides() {
-        _state.update { it.copy(showSafeGuides = !it.showSafeGuides) }
+        val nextShow = !_state.value.showSafeGuides
+        _state.update { it.copy(showSafeGuides = nextShow) }
+        updatePreferences { it.copy(showSafeGuides = nextShow) }
+    }
+
+    fun beginTransientEdit() {
+        synchronized(historyLock) {
+            if (transientSnapshot == null) {
+                transientSnapshot = _state.value.activeProject
+            }
+        }
+    }
+
+    fun commitTransientEdit() {
+        synchronized(historyLock) {
+            val before = transientSnapshot ?: return
+            transientSnapshot = null
+            val current = _state.value.activeProject ?: return
+            if (before == current) return
+            val h = history ?: return
+            h.replaceCurrent(before)
+            h.commit(current)
+            _state.update {
+                it.copy(
+                    canUndo = h.canUndo,
+                    canRedo = h.canRedo
+                )
+            }
+            scheduleAutosave(current)
+        }
+    }
+
+    fun createProjectAndImport(
+        name: String,
+        ratio: AspectRatio,
+        fps: Int,
+        res: ExportResolution,
+        files: List<File>
+    ) {
+        scope.launch {
+            val created = projectRepo.createProject(name, ratio, fps, res)
+            refreshProjects()
+            openProject(created)
+            if (files.isNotEmpty()) {
+                importFiles(files, autoAddToTimeline = true)
+            }
+        }
     }
 
     fun setPreviewZoom(zoom: Float) {
@@ -512,9 +577,12 @@ class DesktopStudioController {
         val clipId = _state.value.selectedClipId ?: findClipUnderPlayhead()?.id ?: return
         val pos = _state.value.playheadMs
         val track = project.tracks.firstOrNull { t -> t.clips.any { it.id == clipId } }
-        val beforeCount = project.clipCount
+        val beforeIds = project.tracks.flatMap { it.clips }.map { it.id }.toSet()
         mutateProject { TimelineEngine.splitClip(it, clipId, pos) }
-        if ((_state.value.activeProject?.clipCount ?: 0) > beforeCount && track != null) {
+        val afterProject = _state.value.activeProject
+        val newClips = afterProject?.tracks?.flatMap { it.clips }?.filter { it.id !in beforeIds }.orEmpty()
+        if (newClips.isNotEmpty() && track != null) {
+            newClips.forEach { loadAssetsForClip(it) }
             _state.update {
                 it.copy(
                     splitEffect = DesktopSplitEffectEvent(
@@ -529,8 +597,14 @@ class DesktopStudioController {
     }
 
     fun duplicateSelectedClip() {
+        val project = _state.value.activeProject ?: return
         val clipId = _state.value.selectedClipId ?: return
+        val beforeIds = project.tracks.flatMap { it.clips }.map { it.id }.toSet()
         mutateProject { TimelineEngine.duplicateClip(it, clipId) }
+        val newClips = _state.value.activeProject?.tracks?.flatMap { it.clips }?.filter { it.id !in beforeIds }.orEmpty()
+        newClips.forEach { loadAssetsForClip(it) }
+        newClips.firstOrNull()?.let { selectClip(it.id) }
+        refreshPreviewFrames(_state.value.playheadMs, streaming = false)
     }
 
     fun deleteSelectedClip() {
@@ -561,7 +635,15 @@ class DesktopStudioController {
         val clipId = _state.value.selectedClipId ?: return
         val clip = TimelineEngine.findClip(project, clipId) ?: return
         if (clip.kind != MediaKind.VIDEO) return
-        val audioTrackId = project.tracks.firstOrNull { it.type == TrackType.AUDIO && !it.isLocked }?.id ?: return
+        var audioTrackId = project.tracks.firstOrNull { it.type == TrackType.AUDIO && !it.isLocked }?.id
+        if (audioTrackId == null) {
+            mutateProject { TimelineEngine.addTrack(it, TrackType.AUDIO) }
+            audioTrackId = _state.value.activeProject?.tracks?.lastOrNull { it.type == TrackType.AUDIO && !it.isLocked }?.id
+        }
+        if (audioTrackId == null) {
+            showToast("Desbloqueie ou adicione uma faixa de Áudio")
+            return
+        }
         convertVideoClipToAudio(clipId, audioTrackId, clip.startPositionMs, keepOriginalVideoMuted = true)
     }
 
@@ -660,9 +742,9 @@ class DesktopStudioController {
         }
     }
 
-    fun updateSelectedClipSpeed(speed: Float) {
+    fun updateSelectedClipSpeed(speed: Float, recordHistory: Boolean = true) {
         val clipId = _state.value.selectedClipId ?: return
-        mutateProject { project ->
+        mutateProject(recordHistory = recordHistory) { project ->
             TimelineEngine.updateClip(project, clipId) { it.copy(speed = speed.coerceIn(0.25f, 4f)) }
         }
     }
@@ -723,10 +805,69 @@ class DesktopStudioController {
         scope.launch(Dispatchers.IO) {
             val dest = File(DesktopPaths.fontsDir, fontFile.name)
             runCatching { fontFile.copyTo(dest, overwrite = true) }
-            updateSelectedClipText {
-                it.copy(customFontPath = dest.absolutePath, customFontName = fontFile.nameWithoutExtension)
+            withContext(Dispatchers.Main) {
+                updateSelectedClipText {
+                    it.copy(customFontPath = dest.absolutePath, customFontName = fontFile.nameWithoutExtension)
+                }
+                showToast("Fonte ${fontFile.nameWithoutExtension} carregada")
             }
-            showToast("Fonte ${fontFile.nameWithoutExtension} carregada")
+        }
+    }
+
+    fun detectBeatsForSelectedClip(sensitivity: Float = 1.35f) {
+        val clip = _state.value.selectedClip ?: return
+        if (clip.kind != MediaKind.AUDIO && clip.kind != MediaKind.VIDEO) return
+        beatDetectJob?.cancel()
+        _state.update { it.copy(isDetectingBeats = true) }
+        beatDetectJob = scope.launch {
+            runCatching {
+                val path = videoEngine.resolveEffectiveAudioPath(clip)
+                val pcm = videoEngine.getOrDecodeAudioPcm48kMono(path)
+                val rawBeats = if (pcm != null && pcm.isNotEmpty()) {
+                    val totalDurMs = (pcm.size.toDouble() / DesktopAudioDsp.SAMPLE_RATE.toDouble()) * 1000.0
+                    val bucketCount = (totalDurMs / 25.0).toInt().coerceIn(32, 4096)
+                    val peaks = CalyNativeEngine.computeWaveformPeaks(pcm, bucketCount)
+                    val bucketMs = (totalDurMs / peaks.size.coerceAtLeast(1)).toFloat()
+                    CalyNativeEngine.detectBeatsMs(peaks, bucketMs, sensitivity.coerceIn(1.05f, 2.2f))
+                } else {
+                    LongArray(0)
+                }
+                val startMs = clip.trimStartMs
+                val endMs = clip.trimEndMs
+                val localBeats = rawBeats
+                    .filter { it in startMs..endMs }
+                    .map { ((it - startMs) / clip.speed.coerceIn(0.25f, 4f)).toLong() }
+                    .distinct()
+                updateSelectedClipAudio(recordHistory = true) { it.copy(beatMarkersMs = localBeats) }
+                showToast(
+                    if (localBeats.isNotEmpty()) "${localBeats.size} batidas detectadas"
+                    else "Nenhuma batida forte encontrada"
+                )
+            }.onFailure {
+                showToast("Erro ao detectar batidas")
+            }
+            _state.update { it.copy(isDetectingBeats = false) }
+        }
+    }
+
+    fun clearBeatsForSelectedClip() {
+        updateSelectedClipAudio(recordHistory = true) { it.copy(beatMarkersMs = emptyList()) }
+        showToast("Marcadores de batida removidos")
+    }
+
+    fun deleteVoiceAiModel(model: VoiceEnhanceModel) {
+        scope.launch(Dispatchers.IO) {
+            DesktopVoiceAiEngine.deleteModel(model)
+            _state.update { it.copy(modelCacheVersion = it.modelCacheVersion + 1) }
+            showToast("Modelo ${model.label} removido do disco")
+        }
+    }
+
+    fun deleteImageAiModel(model: ImageEnhanceModel) {
+        scope.launch(Dispatchers.IO) {
+            DesktopImageAiEngine.deleteModel(model)
+            _state.update { it.copy(modelCacheVersion = it.modelCacheVersion + 1) }
+            showToast("Modelo ${model.label} removido do disco")
         }
     }
 
@@ -736,10 +877,16 @@ class DesktopStudioController {
         mutateProject { TimelineEngine.toggleKeyframesAt(it, clip.id, localMs, properties) }
     }
 
-    fun updateKeyframeEasing(easing: BezierEasing, properties: Set<AnimatableProperty>? = null) {
+    fun updateKeyframeEasing(
+        easing: BezierEasing,
+        properties: Set<AnimatableProperty>? = null,
+        recordHistory: Boolean = true
+    ) {
         val clip = _state.value.selectedClip ?: return
         val localMs = (_state.value.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
-        mutateProject { TimelineEngine.updateSegmentEasing(it, clip.id, localMs, easing, properties) }
+        mutateProject(recordHistory = recordHistory) {
+            TimelineEngine.updateSegmentEasing(it, clip.id, localMs, easing, properties)
+        }
     }
 
     fun clearSelectedClipKeyframes(properties: Set<AnimatableProperty>? = null) {
@@ -931,7 +1078,9 @@ class DesktopStudioController {
         preset: VoiceEnhancePreset,
         strength: Float
     ) {
-        scope.launch {
+        voiceRemasterJob?.cancel()
+        voiceRemasterJob = scope.launch {
+            delay(90)
             val outWav = DesktopVoiceAiEngine.remasterFromCache(clipId, model, preset, strength) ?: return@launch
             videoEngine.invalidatePath(outWav)
             mutateProject(recordHistory = false) { p ->
@@ -1055,7 +1204,9 @@ class DesktopStudioController {
         preset: ImageEnhancePreset,
         strength: Float
     ) {
-        scope.launch {
+        imageRemasterJob?.cancel()
+        imageRemasterJob = scope.launch {
+            delay(95)
             val outPath = DesktopImageAiEngine.remasterFromCache(clipId, model, scaleFactor, preset, strength) ?: return@launch
             videoEngine.invalidatePath(outPath)
             mutateProject(recordHistory = false) { p ->
@@ -1122,17 +1273,27 @@ class DesktopStudioController {
     fun shutdown() {
         stopPlayback()
         voiceAiJob?.cancel()
+        voiceRemasterJob?.cancel()
         imageAiJob?.cancel()
+        imageRemasterJob?.cancel()
+        beatDetectJob?.cancel()
         exportJob?.cancel()
         videoEngine.release()
         scope.cancel()
     }
 
     private fun mutateProject(recordHistory: Boolean = true, block: (CalyProject) -> CalyProject) {
-        val current = _state.value.activeProject ?: return
-        val next = block(current)
-        if (next == current) return
-        applyProject(next, recordHistory = recordHistory)
+        synchronized(historyLock) {
+            val current = _state.value.activeProject ?: return
+            val next = block(current)
+            if (next == current) {
+                if (recordHistory && transientSnapshot != null) {
+                    commitTransientEdit()
+                }
+                return
+            }
+            applyProject(next, recordHistory = recordHistory)
+        }
     }
 
     private fun applyProject(
@@ -1140,19 +1301,32 @@ class DesktopStudioController {
         recordHistory: Boolean,
         snapGuideMs: Long? = _state.value.snapGuideMs
     ) {
-        val h = history
-        if (h != null) {
-            if (recordHistory) h.commit(next) else h.replaceCurrent(next)
+        synchronized(historyLock) {
+            val h = history
+            if (h != null) {
+                if (recordHistory) {
+                    val before = transientSnapshot
+                    transientSnapshot = null
+                    if (before != null && before != next) {
+                        h.replaceCurrent(before)
+                        h.commit(next)
+                    } else {
+                        h.commit(next)
+                    }
+                } else {
+                    h.replaceCurrent(next)
+                }
+            }
+            _state.update {
+                it.copy(
+                    activeProject = next,
+                    canUndo = h?.canUndo ?: false,
+                    canRedo = h?.canRedo ?: false,
+                    snapGuideMs = snapGuideMs
+                )
+            }
+            scheduleAutosave(next)
         }
-        _state.update {
-            it.copy(
-                activeProject = next,
-                canUndo = h?.canUndo ?: false,
-                canRedo = h?.canRedo ?: false,
-                snapGuideMs = snapGuideMs
-            )
-        }
-        scheduleAutosave(next)
     }
 
     private fun scheduleAutosave(project: CalyProject) {
@@ -1172,13 +1346,20 @@ class DesktopStudioController {
 
     private suspend fun decodeFramesSync(timeMs: Long, streaming: Boolean) {
         val project = _state.value.activeProject ?: return
+        val allowEnd = !_state.value.isPlaying
         val activeClips = project.tracks
             .filter { it.isVisible && (it.type == TrackType.VIDEO || it.type == TrackType.OVERLAY) }
-            .mapNotNull { track -> track.clips.firstOrNull { timeMs in it.startPositionMs until it.endPositionMs } }
+            .mapNotNull { track ->
+                track.clips.firstOrNull {
+                    timeMs in it.startPositionMs until it.endPositionMs ||
+                        (allowEnd && timeMs > 0L && timeMs == it.endPositionMs)
+                }
+            }
 
         val frames = HashMap<String, ImageBitmap>()
         for (clip in activeClips) {
-            val bmp = videoEngine.decodeClipFrame(clip, timeMs, streamingPlayback = streaming, fps = project.frameRate)
+            val queryMs = if (timeMs >= clip.endPositionMs) (clip.endPositionMs - 1L).coerceAtLeast(clip.startPositionMs) else timeMs
+            val bmp = videoEngine.decodeClipFrame(clip, queryMs, streamingPlayback = streaming, fps = project.frameRate)
             if (bmp != null) {
                 frames[clip.id] = bmp
             }
