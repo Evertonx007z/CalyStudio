@@ -107,6 +107,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.caly.studio.InspectorTab
 import com.caly.studio.R
+import com.caly.studio.core.designsystem.CalyIcons
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.ExpressiveActionButton
 import com.caly.studio.core.designsystem.ExpressiveSegmentedSelector
@@ -246,8 +247,8 @@ fun ClipInspectorPanel(
                 InspectorTab.PITCH_SPEED -> Icons.Rounded.MusicNote to stringResource(R.string.editor_pitch_tab)
                 InspectorTab.AUDIO_EQ -> Icons.Rounded.Equalizer to stringResource(R.string.editor_eq_tab)
                 InspectorTab.BEATS -> Icons.Rounded.AutoAwesome to stringResource(R.string.editor_beats_tab)
-                InspectorTab.VOICE_AI -> Icons.Rounded.AutoFixHigh to "Voz IA Estúdio"
-                InspectorTab.IMAGE_AI -> Icons.Rounded.AutoFixHigh to "Melhorar Foto IA"
+                InspectorTab.VOICE_AI -> CalyIcons.VoiceAi to "Voz IA Estúdio"
+                InspectorTab.IMAGE_AI -> CalyIcons.ImageUpscaleAi to "Melhorar Foto IA"
                 InspectorTab.TEXT_EDIT -> Icons.Rounded.Edit to "Editar Texto"
                 InspectorTab.TEXT_PRESETS -> Icons.Rounded.AutoAwesome to "Estilos Pro"
                 InspectorTab.TEXT_FONT -> Icons.Rounded.FontDownload to "Tipografia"

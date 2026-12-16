@@ -173,6 +173,7 @@ import androidx.media3.ui.PlayerView
 import com.caly.studio.EditorUiState
 import com.caly.studio.InspectorTab
 import com.caly.studio.R
+import com.caly.studio.core.designsystem.CalyIcons
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.LocalStudioPreferences
 import com.caly.studio.core.designsystem.MorphingTogglePill
@@ -1274,7 +1275,8 @@ fun EditorScreen(
                                 val toolbarModeKey = when (uiState.selectedClip?.kind) {
                                     MediaKind.AUDIO -> "AUDIO"
                                     MediaKind.TEXT -> "TEXT"
-                                    MediaKind.VIDEO, MediaKind.IMAGE -> "VISUAL"
+                                    MediaKind.VIDEO -> "VIDEO"
+                                    MediaKind.IMAGE -> "IMAGE"
                                     null -> "PROJECT"
                                 }
                                 AnimatedContent(
@@ -1307,7 +1309,7 @@ fun EditorScreen(
                                                     onClick = onSplit
                                                 )
                                                 ExpressiveToolbarItem(
-                                                    icon = Icons.Rounded.AutoFixHigh,
+                                                    icon = CalyIcons.VoiceAi,
                                                     label = "Voz IA",
                                                     active = uiState.inspectorTab == InspectorTab.VOICE_AI,
                                                     onClick = { onSetInspectorTab(InspectorTab.VOICE_AI) }
@@ -1426,7 +1428,7 @@ fun EditorScreen(
                                                     onClick = onDelete
                                                 )
                                             }
-                                            "VISUAL" -> {
+                                            "VIDEO" -> {
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.ContentCut,
                                                     label = stringResource(R.string.editor_split),
@@ -1434,23 +1436,18 @@ fun EditorScreen(
                                                     emphasized = true,
                                                     onClick = onSplit
                                                 )
-                                                if (uiState.selectedClip?.kind == MediaKind.IMAGE) {
-                                                    ExpressiveToolbarItem(
-                                                        icon = Icons.Rounded.AutoFixHigh,
-                                                        label = "Melhorar IA",
-                                                        active = uiState.inspectorTab == InspectorTab.IMAGE_AI,
-                                                        emphasized = uiState.selectedClip?.imageConfig?.enhanceEnabled != true,
-                                                        onClick = { onSetInspectorTab(InspectorTab.IMAGE_AI) }
-                                                    )
-                                                }
-                                                if (uiState.selectedClip?.kind != MediaKind.IMAGE) {
-                                                    ExpressiveToolbarItem(
-                                                        icon = Icons.Rounded.Speed,
-                                                        label = stringResource(R.string.editor_speed_tab),
-                                                        active = uiState.inspectorTab == InspectorTab.SPEED,
-                                                        onClick = { onSetInspectorTab(InspectorTab.SPEED) }
-                                                    )
-                                                }
+                                                ExpressiveToolbarItem(
+                                                    icon = CalyIcons.VoiceAi,
+                                                    label = "Voz IA",
+                                                    active = uiState.inspectorTab == InspectorTab.VOICE_AI,
+                                                    onClick = { onSetInspectorTab(InspectorTab.VOICE_AI) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Speed,
+                                                    label = stringResource(R.string.editor_speed_tab),
+                                                    active = uiState.inspectorTab == InspectorTab.SPEED,
+                                                    onClick = { onSetInspectorTab(InspectorTab.SPEED) }
+                                                )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.Tune,
                                                     label = stringResource(R.string.editor_transform),
@@ -1469,22 +1466,59 @@ fun EditorScreen(
                                                     active = uiState.inspectorTab == InspectorTab.COLOR,
                                                     onClick = { onSetInspectorTab(InspectorTab.COLOR) }
                                                 )
-                                                if (uiState.selectedClip?.kind != MediaKind.IMAGE) {
-                                                    ExpressiveToolbarItem(
-                                                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                                                        label = stringResource(R.string.editor_audio_tab),
-                                                        active = uiState.inspectorTab == InspectorTab.AUDIO,
-                                                        onClick = { onSetInspectorTab(InspectorTab.AUDIO) }
-                                                    )
-                                                }
-                                                if (uiState.selectedClip?.kind == MediaKind.VIDEO) {
-                                                    ExpressiveToolbarItem(
-                                                        icon = Icons.Rounded.AutoFixHigh,
-                                                        label = "Voz IA",
-                                                        active = uiState.inspectorTab == InspectorTab.VOICE_AI,
-                                                        onClick = { onSetInspectorTab(InspectorTab.VOICE_AI) }
-                                                    )
-                                                }
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                                    label = stringResource(R.string.editor_audio_tab),
+                                                    active = uiState.inspectorTab == InspectorTab.AUDIO,
+                                                    onClick = { onSetInspectorTab(InspectorTab.AUDIO) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.ContentCopy,
+                                                    label = stringResource(R.string.editor_duplicate),
+                                                    active = false,
+                                                    onClick = onDuplicate
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Delete,
+                                                    label = stringResource(R.string.editor_delete),
+                                                    active = false,
+                                                    destructive = true,
+                                                    onClick = onDelete
+                                                )
+                                            }
+                                            "IMAGE" -> {
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.ContentCut,
+                                                    label = stringResource(R.string.editor_split),
+                                                    active = false,
+                                                    emphasized = true,
+                                                    onClick = onSplit
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = CalyIcons.ImageUpscaleAi,
+                                                    label = "Melhorar IA",
+                                                    active = uiState.inspectorTab == InspectorTab.IMAGE_AI,
+                                                    emphasized = uiState.selectedClip?.imageConfig?.enhanceEnabled != true,
+                                                    onClick = { onSetInspectorTab(InspectorTab.IMAGE_AI) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.Tune,
+                                                    label = stringResource(R.string.editor_transform),
+                                                    active = uiState.inspectorTab == InspectorTab.TRANSFORM,
+                                                    onClick = { onSetInspectorTab(InspectorTab.TRANSFORM) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.AutoGraph,
+                                                    label = stringResource(R.string.editor_keyframes_tab),
+                                                    active = uiState.inspectorTab == InspectorTab.KEYFRAMES,
+                                                    onClick = { onSetInspectorTab(InspectorTab.KEYFRAMES) }
+                                                )
+                                                ExpressiveToolbarItem(
+                                                    icon = Icons.Rounded.MovieFilter,
+                                                    label = stringResource(R.string.editor_color),
+                                                    active = uiState.inspectorTab == InspectorTab.COLOR,
+                                                    onClick = { onSetInspectorTab(InspectorTab.COLOR) }
+                                                )
                                                 ExpressiveToolbarItem(
                                                     icon = Icons.Rounded.ContentCopy,
                                                     label = stringResource(R.string.editor_duplicate),

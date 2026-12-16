@@ -95,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.caly.studio.core.designsystem.CalyIcons
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.LocalStudioPreferences
 import com.caly.studio.core.model.Clip
@@ -351,7 +352,7 @@ internal fun ImageAiInspectorBody(
                                 )
                                 ImageSegmentPill(
                                     label = "Modelo & Estilo",
-                                    icon = Icons.Rounded.AutoFixHigh,
+                                    icon = CalyIcons.ImageUpscaleAi,
                                     selected = readySubTab == ImageReadySubTab.CONFIG,
                                     onClick = {
                                         if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -622,7 +623,7 @@ private fun ImageAiConfigSection(
                 Icon(
                     imageVector = when {
                         needsDownload -> Icons.Rounded.Download
-                        primaryCta -> Icons.Rounded.AutoFixHigh
+                        primaryCta -> CalyIcons.ImageUpscaleAi
                         else -> Icons.Rounded.Refresh
                     },
                     contentDescription = null,
@@ -1077,7 +1078,7 @@ private fun ImageAiProcessingPortal(
                 }
 
                 Icon(
-                    imageVector = Icons.Rounded.AutoFixHigh,
+                    imageVector = CalyIcons.ImageUpscaleAi,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(22.dp)

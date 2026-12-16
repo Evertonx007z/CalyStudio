@@ -94,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.caly.studio.core.designsystem.CalyIcons
 import com.caly.studio.core.designsystem.CalyMotion
 import com.caly.studio.core.designsystem.LocalStudioPreferences
 import com.caly.studio.core.model.Clip
@@ -339,7 +340,7 @@ internal fun VoiceAiInspectorBody(
                                 )
                                 VoiceAbSegmentPill(
                                     label = "Modelo & Presets",
-                                    icon = Icons.Rounded.AutoFixHigh,
+                                    icon = CalyIcons.VoiceAi,
                                     selected = readySubTab == VoiceReadySubTab.CONFIG,
                                     onClick = {
                                         if (prefs.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -468,7 +469,7 @@ internal fun VoiceAiInspectorBody(
                                                 horizontalArrangement = Arrangement.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = if (modelChangedSinceProcess) Icons.Rounded.AutoFixHigh else Icons.Rounded.Refresh,
+                                                    imageVector = if (modelChangedSinceProcess) CalyIcons.VoiceAi else Icons.Rounded.Refresh,
                                                     contentDescription = null,
                                                     tint = if (modelChangedSinceProcess) {
                                                         MaterialTheme.colorScheme.onPrimary
@@ -590,7 +591,7 @@ internal fun VoiceAiInspectorBody(
                                     horizontalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (needsDownload) Icons.Rounded.Download else Icons.Rounded.AutoFixHigh,
+                                        imageVector = if (needsDownload) Icons.Rounded.Download else CalyIcons.VoiceAi,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(19.dp)
@@ -1295,7 +1296,7 @@ private fun VoiceAiProcessingPortal(
                 }
 
                 Icon(
-                    imageVector = Icons.Rounded.Mic,
+                    imageVector = CalyIcons.VoiceAi,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(22.dp)
