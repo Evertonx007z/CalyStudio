@@ -736,4 +736,545 @@ Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeApplyBroadcastVoic
     return outArr;
 }
 
+static inline int reflectIndex(int i, int limit) {
+    if (limit <= 1) return 0;
+    while (i < 0 || i >= limit) {
+        if (i < 0) i = -i;
+        if (i >= limit) i = 2 * limit - 2 - i;
+    }
+    return i;
+}
+
+static inline float smoothRamp(float t) {
+    const float c = std::clamp(t, 0.0f, 1.0f);
+    return c * c * (3.0f - 2.0f * c);
+}
+
+static inline double lanczos3Weight(double x) {
+    const double ax = std::fabs(x);
+    if (ax < 1e-7) return 1.0;
+    if (ax >= 3.0) return 0.0;
+    const double pix = kPi * ax;
+    return (std::sin(pix) / pix) * (std::sin(pix / 3.0) / (pix / 3.0));
+}
+
+JNIEXPORT void JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeExtractRgbTileNchw(
+    JNIEnv* env,
+    jobject,
+    jintArray argbPixels,
+    jint imgW,
+    jint imgH,
+    jint tileX,
+    jint tileY,
+    jint tileW,
+    jint tileH,
+    jfloatArray outNchw
+) {
+    if (argbPixels == nullptr || outNchw == nullptr || imgW <= 0 || imgH <= 0 || tileW <= 0 || tileH <= 0) return;
+    const size_t plane = static_cast<size_t>(tileW) * static_cast<size_t>(tileH);
+    if (env->GetArrayLength(outNchw) < static_cast<jsize>(plane * 3)) return;
+
+    jint* src = env->GetIntArrayElements(argbPixels, nullptr);
+    if (src == nullptr) return;
+
+    std::vector<float> buf(plane * 3);
+    constexpr float inv255 = 1.0f / 255.0f;
+
+    for (int ty = 0; ty < tileH; ++ty) {
+        const int sy = reflectIndex(tileY + ty, imgH);
+        const int rowOff = sy * imgW;
+        const size_t outRow = static_cast<size_t>(ty) * static_cast<size_t>(tileW);
+        for (int tx = 0; tx < tileW; ++tx) {
+            const int sx = reflectIndex(tileX + tx, imgW);
+            const uint32_t px = static_cast<uint32_t>(src[rowOff + sx]);
+            const size_t idx = outRow + static_cast<size_t>(tx);
+            buf[idx] = static_cast<float>((px >> 16) & 0xFFu) * inv255;
+            buf[plane + idx] = static_cast<float>((px >> 8) & 0xFFu) * inv255;
+            buf[plane * 2 + idx] = static_cast<float>(px & 0xFFu) * inv255;
+        }
+    }
+
+    env->ReleaseIntArrayElements(argbPixels, src, JNI_ABORT);
+    env->SetFloatArrayRegion(outNchw, 0, static_cast<jsize>(plane * 3), buf.data());
+}
+
+JNIEXPORT void JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeAccumulateRgbTile(
+    JNIEnv* env,
+    jobject,
+    jfloatArray tileNchw,
+    jint tileW,
+    jint tileH,
+    jboolean downsample2x,
+    jint dstX,
+    jint dstY,
+    jint outW,
+    jint outH,
+    jint featherLeft,
+    jint featherTop,
+    jint featherRight,
+    jint featherBottom,
+    jfloatArray accumRgb,
+    jfloatArray accumWeight
+) {
+    if (tileNchw == nullptr || accumRgb == nullptr || accumWeight == nullptr) return;
+    if (tileW <= 0 || tileH <= 0 || outW <= 0 || outH <= 0) return;
+
+    const size_t plane = static_cast<size_t>(tileW) * static_cast<size_t>(tileH);
+    const size_t totalOut = static_cast<size_t>(outW) * static_cast<size_t>(outH);
+    if (env->GetArrayLength(tileNchw) < static_cast<jsize>(plane * 3)) return;
+    if (env->GetArrayLength(accumRgb) < static_cast<jsize>(totalOut * 3)) return;
+    if (env->GetArrayLength(accumWeight) < static_cast<jsize>(totalOut)) return;
+
+    jfloat* tile = env->GetFloatArrayElements(tileNchw, nullptr);
+    jfloat* accRgb = env->GetFloatArrayElements(accumRgb, nullptr);
+    jfloat* accW = env->GetFloatArrayElements(accumWeight, nullptr);
+    if (tile == nullptr || accRgb == nullptr || accW == nullptr) {
+        if (tile) env->ReleaseFloatArrayElements(tileNchw, tile, JNI_ABORT);
+        if (accRgb) env->ReleaseFloatArrayElements(accumRgb, accRgb, JNI_ABORT);
+        if (accW) env->ReleaseFloatArrayElements(accumWeight, accW, JNI_ABORT);
+        return;
+    }
+
+    const bool ds = (downsample2x == JNI_TRUE) && (tileW >= 2) && (tileH >= 2);
+    const int effW = ds ? (tileW / 2) : tileW;
+    const int effH = ds ? (tileH / 2) : tileH;
+
+    std::vector<float> wxTable(static_cast<size_t>(effW), 1.0f);
+    for (int tx = 0; tx < effW; ++tx) {
+        float wx = 1.0f;
+        if (featherLeft > 0 && tx < featherLeft) {
+            wx = std::min(wx, smoothRamp((static_cast<float>(tx) + 0.5f) / static_cast<float>(featherLeft)));
+        }
+        if (featherRight > 0 && tx >= effW - featherRight) {
+            wx = std::min(wx, smoothRamp((static_cast<float>(effW - 1 - tx) + 0.5f) / static_cast<float>(featherRight)));
+        }
+        wxTable[static_cast<size_t>(tx)] = wx;
+    }
+
+    for (int ty = 0; ty < effH; ++ty) {
+        const int oy = dstY + ty;
+        if (oy < 0 || oy >= outH) continue;
+        float wy = 1.0f;
+        if (featherTop > 0 && ty < featherTop) {
+            wy = std::min(wy, smoothRamp((static_cast<float>(ty) + 0.5f) / static_cast<float>(featherTop)));
+        }
+        if (featherBottom > 0 && ty >= effH - featherBottom) {
+            wy = std::min(wy, smoothRamp((static_cast<float>(effH - 1 - ty) + 0.5f) / static_cast<float>(featherBottom)));
+        }
+        const size_t outRow = static_cast<size_t>(oy) * static_cast<size_t>(outW);
+
+        if (!ds) {
+            const size_t tileRow = static_cast<size_t>(ty) * static_cast<size_t>(tileW);
+            for (int tx = 0; tx < effW; ++tx) {
+                const int ox = dstX + tx;
+                if (ox < 0 || ox >= outW) continue;
+                const float w = std::max(1e-4f, wxTable[static_cast<size_t>(tx)] * wy);
+                const size_t tIdx = tileRow + static_cast<size_t>(tx);
+                float r = tile[tIdx];
+                float g = tile[plane + tIdx];
+                float b = tile[plane * 2 + tIdx];
+                r = std::isfinite(r) ? std::clamp(r, 0.0f, 1.0f) : 0.0f;
+                g = std::isfinite(g) ? std::clamp(g, 0.0f, 1.0f) : 0.0f;
+                b = std::isfinite(b) ? std::clamp(b, 0.0f, 1.0f) : 0.0f;
+
+                const size_t oIdx = outRow + static_cast<size_t>(ox);
+                const size_t rgbIdx = oIdx * 3;
+                accRgb[rgbIdx] += r * w;
+                accRgb[rgbIdx + 1] += g * w;
+                accRgb[rgbIdx + 2] += b * w;
+                accW[oIdx] += w;
+            }
+        } else {
+            const size_t row0 = static_cast<size_t>(ty * 2) * static_cast<size_t>(tileW);
+            const size_t row1 = static_cast<size_t>(ty * 2 + 1) * static_cast<size_t>(tileW);
+            for (int tx = 0; tx < effW; ++tx) {
+                const int ox = dstX + tx;
+                if (ox < 0 || ox >= outW) continue;
+                const float w = std::max(1e-4f, wxTable[static_cast<size_t>(tx)] * wy);
+                const size_t x0 = static_cast<size_t>(tx * 2);
+                const size_t x1 = x0 + 1;
+                const size_t i00 = row0 + x0;
+                const size_t i01 = row0 + x1;
+                const size_t i10 = row1 + x0;
+                const size_t i11 = row1 + x1;
+                float r = 0.25f * (tile[i00] + tile[i01] + tile[i10] + tile[i11]);
+                float g = 0.25f * (tile[plane + i00] + tile[plane + i01] + tile[plane + i10] + tile[plane + i11]);
+                float b = 0.25f * (tile[plane * 2 + i00] + tile[plane * 2 + i01] + tile[plane * 2 + i10] + tile[plane * 2 + i11]);
+                r = std::isfinite(r) ? std::clamp(r, 0.0f, 1.0f) : 0.0f;
+                g = std::isfinite(g) ? std::clamp(g, 0.0f, 1.0f) : 0.0f;
+                b = std::isfinite(b) ? std::clamp(b, 0.0f, 1.0f) : 0.0f;
+
+                const size_t oIdx = outRow + static_cast<size_t>(ox);
+                const size_t rgbIdx = oIdx * 3;
+                accRgb[rgbIdx] += r * w;
+                accRgb[rgbIdx + 1] += g * w;
+                accRgb[rgbIdx + 2] += b * w;
+                accW[oIdx] += w;
+            }
+        }
+    }
+
+    env->ReleaseFloatArrayElements(tileNchw, tile, JNI_ABORT);
+    env->ReleaseFloatArrayElements(accumRgb, accRgb, 0);
+    env->ReleaseFloatArrayElements(accumWeight, accW, 0);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeFinalizeAccumRgbToArgb(
+    JNIEnv* env,
+    jobject,
+    jfloatArray accumRgb,
+    jfloatArray accumWeight,
+    jint width,
+    jint height
+) {
+    if (accumRgb == nullptr || accumWeight == nullptr || width <= 0 || height <= 0) {
+        return env->NewIntArray(0);
+    }
+    const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (env->GetArrayLength(accumRgb) < static_cast<jsize>(total * 3) ||
+        env->GetArrayLength(accumWeight) < static_cast<jsize>(total)) {
+        return env->NewIntArray(0);
+    }
+
+    jfloat* accRgb = env->GetFloatArrayElements(accumRgb, nullptr);
+    jfloat* accW = env->GetFloatArrayElements(accumWeight, nullptr);
+    if (accRgb == nullptr || accW == nullptr) {
+        if (accRgb) env->ReleaseFloatArrayElements(accumRgb, accRgb, JNI_ABORT);
+        if (accW) env->ReleaseFloatArrayElements(accumWeight, accW, JNI_ABORT);
+        return env->NewIntArray(0);
+    }
+
+    std::vector<jint> out(total);
+    for (size_t i = 0; i < total; ++i) {
+        const float w = accW[i] > 1e-6f ? (1.0f / accW[i]) : 1.0f;
+        const size_t rgb = i * 3;
+        const int r = std::clamp(static_cast<int>(std::lrint(accRgb[rgb] * w * 255.0f)), 0, 255);
+        const int g = std::clamp(static_cast<int>(std::lrint(accRgb[rgb + 1] * w * 255.0f)), 0, 255);
+        const int b = std::clamp(static_cast<int>(std::lrint(accRgb[rgb + 2] * w * 255.0f)), 0, 255);
+        out[i] = static_cast<jint>(0xFF000000u | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b));
+    }
+
+    env->ReleaseFloatArrayElements(accumRgb, accRgb, JNI_ABORT);
+    env->ReleaseFloatArrayElements(accumWeight, accW, JNI_ABORT);
+
+    jintArray arr = env->NewIntArray(static_cast<jsize>(total));
+    if (arr != nullptr) {
+        env->SetIntArrayRegion(arr, 0, static_cast<jsize>(total), out.data());
+    }
+    return arr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeResizeArgbLanczos3(
+    JNIEnv* env,
+    jobject,
+    jintArray srcArgb,
+    jint srcW,
+    jint srcH,
+    jint dstW,
+    jint dstH
+) {
+    if (srcArgb == nullptr || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+        return env->NewIntArray(0);
+    }
+    if (srcW == dstW && srcH == dstH) {
+        const jsize len = static_cast<jsize>(static_cast<size_t>(srcW) * static_cast<size_t>(srcH));
+        jintArray copy = env->NewIntArray(len);
+        if (copy != nullptr) {
+            jint* src = env->GetIntArrayElements(srcArgb, nullptr);
+            if (src != nullptr) {
+                env->SetIntArrayRegion(copy, 0, len, src);
+                env->ReleaseIntArrayElements(srcArgb, src, JNI_ABORT);
+            }
+        }
+        return copy;
+    }
+
+    jint* src = env->GetIntArrayElements(srcArgb, nullptr);
+    if (src == nullptr) return env->NewIntArray(0);
+
+    const double scaleX = static_cast<double>(srcW) / static_cast<double>(dstW);
+    const double scaleY = static_cast<double>(srcH) / static_cast<double>(dstH);
+    const double filterScaleX = std::max(1.0, scaleX);
+    const double filterScaleY = std::max(1.0, scaleY);
+    const double radiusX = 3.0 * filterScaleX;
+    const double radiusY = 3.0 * filterScaleY;
+
+    struct Contrib {
+        int start;
+        int count;
+        std::vector<float> weights;
+    };
+
+    auto buildContribs = [](int sLen, int dLen, double scale, double fScale, double radius) {
+        std::vector<Contrib> list(static_cast<size_t>(dLen));
+        const double invFScale = 1.0 / fScale;
+        for (int i = 0; i < dLen; ++i) {
+            const double center = (static_cast<double>(i) + 0.5) * scale - 0.5;
+            const int left = std::max(0, static_cast<int>(std::floor(center - radius)));
+            const int right = std::min(sLen - 1, static_cast<int>(std::ceil(center + radius)));
+            Contrib c;
+            c.start = left;
+            c.count = std::max(1, right - left + 1);
+            c.weights.resize(static_cast<size_t>(c.count));
+            double sum = 0.0;
+            for (int k = 0; k < c.count; ++k) {
+                const double w = lanczos3Weight((static_cast<double>(left + k) - center) * invFScale);
+                c.weights[static_cast<size_t>(k)] = static_cast<float>(w);
+                sum += w;
+            }
+            const float invSum = (std::fabs(sum) > 1e-6) ? static_cast<float>(1.0 / sum) : 1.0f;
+            for (float& w : c.weights) {
+                w *= invSum;
+            }
+            list[static_cast<size_t>(i)] = std::move(c);
+        }
+        return list;
+    };
+
+    const auto xContribs = buildContribs(srcW, dstW, scaleX, filterScaleX, radiusX);
+    const auto yContribs = buildContribs(srcH, dstH, scaleY, filterScaleY, radiusY);
+
+    std::vector<float> horiz(static_cast<size_t>(srcH) * static_cast<size_t>(dstW) * 4, 0.0f);
+    constexpr float inv255 = 1.0f / 255.0f;
+
+    for (int y = 0; y < srcH; ++y) {
+        const size_t sRow = static_cast<size_t>(y) * static_cast<size_t>(srcW);
+        const size_t hRow = static_cast<size_t>(y) * static_cast<size_t>(dstW) * 4;
+        for (int dx = 0; dx < dstW; ++dx) {
+            const auto& c = xContribs[static_cast<size_t>(dx)];
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+            for (int k = 0; k < c.count; ++k) {
+                const uint32_t px = static_cast<uint32_t>(src[sRow + static_cast<size_t>(c.start + k)]);
+                const float alpha = static_cast<float>((px >> 24) & 0xFFu) * inv255;
+                const float w = c.weights[static_cast<size_t>(k)];
+                const float wa = w * alpha;
+                r += static_cast<float>((px >> 16) & 0xFFu) * inv255 * wa;
+                g += static_cast<float>((px >> 8) & 0xFFu) * inv255 * wa;
+                b += static_cast<float>(px & 0xFFu) * inv255 * wa;
+                a += wa;
+            }
+            const size_t hIdx = hRow + static_cast<size_t>(dx) * 4;
+            horiz[hIdx] = r;
+            horiz[hIdx + 1] = g;
+            horiz[hIdx + 2] = b;
+            horiz[hIdx + 3] = a;
+        }
+    }
+
+    env->ReleaseIntArrayElements(srcArgb, src, JNI_ABORT);
+
+    std::vector<jint> out(static_cast<size_t>(dstW) * static_cast<size_t>(dstH));
+    for (int dy = 0; dy < dstH; ++dy) {
+        const auto& c = yContribs[static_cast<size_t>(dy)];
+        const size_t outRow = static_cast<size_t>(dy) * static_cast<size_t>(dstW);
+        for (int dx = 0; dx < dstW; ++dx) {
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+            for (int k = 0; k < c.count; ++k) {
+                const size_t hIdx = (static_cast<size_t>(c.start + k) * static_cast<size_t>(dstW) + static_cast<size_t>(dx)) * 4;
+                const float w = c.weights[static_cast<size_t>(k)];
+                r += horiz[hIdx] * w;
+                g += horiz[hIdx + 1] * w;
+                b += horiz[hIdx + 2] * w;
+                a += horiz[hIdx + 3] * w;
+            }
+            const float ca = std::clamp(a, 0.0f, 1.0f);
+            float ur = 0.0f, ug = 0.0f, ub = 0.0f;
+            if (ca > 1e-4f) {
+                const float invA = 1.0f / ca;
+                ur = std::clamp(r * invA, 0.0f, 1.0f);
+                ug = std::clamp(g * invA, 0.0f, 1.0f);
+                ub = std::clamp(b * invA, 0.0f, 1.0f);
+            }
+            const uint32_t ai = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(ca * 255.0f)), 0, 255));
+            const uint32_t ri = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(ur * 255.0f)), 0, 255));
+            const uint32_t gi = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(ug * 255.0f)), 0, 255));
+            const uint32_t bi = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(ub * 255.0f)), 0, 255));
+            out[outRow + static_cast<size_t>(dx)] = static_cast<jint>((ai << 24) | (ri << 16) | (gi << 8) | bi);
+        }
+    }
+
+    jintArray outArr = env->NewIntArray(static_cast<jsize>(out.size()));
+    if (outArr != nullptr) {
+        env->SetIntArrayRegion(outArr, 0, static_cast<jsize>(out.size()), out.data());
+    }
+    return outArr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeFinishEnhancedImage(
+    JNIEnv* env,
+    jobject,
+    jintArray origScaledArgb,
+    jintArray aiScaledArgb,
+    jint width,
+    jint height,
+    jint presetOrdinal,
+    jfloat strength
+) {
+    if (origScaledArgb == nullptr || aiScaledArgb == nullptr || width <= 0 || height <= 0) {
+        return env->NewIntArray(0);
+    }
+    const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (env->GetArrayLength(origScaledArgb) < static_cast<jsize>(total) ||
+        env->GetArrayLength(aiScaledArgb) < static_cast<jsize>(total)) {
+        return env->NewIntArray(0);
+    }
+
+    jint* orig = env->GetIntArrayElements(origScaledArgb, nullptr);
+    jint* ai = env->GetIntArrayElements(aiScaledArgb, nullptr);
+    if (orig == nullptr || ai == nullptr) {
+        if (orig) env->ReleaseIntArrayElements(origScaledArgb, orig, JNI_ABORT);
+        if (ai) env->ReleaseIntArrayElements(aiScaledArgb, ai, JNI_ABORT);
+        return env->NewIntArray(0);
+    }
+
+    const float mix = std::clamp(strength, 0.0f, 1.0f);
+    float sharpenAmt = 0.08f;
+    float sharpenThreshold = 0.0f;
+    float contrast = 1.0f;
+    float vibrance = 1.0f;
+    float warmth = 0.0f;
+
+    switch (presetOrdinal) {
+        case 1:
+            sharpenAmt = 0.30f;
+            contrast = 1.04f;
+            vibrance = 1.03f;
+            break;
+        case 2:
+            sharpenAmt = 0.14f;
+            sharpenThreshold = 0.045f;
+            contrast = 1.02f;
+            warmth = 0.014f;
+            break;
+        case 3:
+            sharpenAmt = 0.34f;
+            contrast = 1.06f;
+            vibrance = 1.09f;
+            break;
+        default:
+            sharpenAmt = 0.08f;
+            contrast = 1.01f;
+            vibrance = 1.01f;
+            break;
+    }
+
+    const float effSharpen = sharpenAmt * mix;
+    const float effContrast = 1.0f + (contrast - 1.0f) * mix;
+    const float effVibrance = 1.0f + (vibrance - 1.0f) * mix;
+    const float effWarmth = warmth * mix;
+
+    std::vector<float> baseRgb(total * 3);
+    std::vector<float> luma(total);
+    std::vector<uint8_t> alphaBuf(total);
+    constexpr float inv255 = 1.0f / 255.0f;
+
+    for (size_t i = 0; i < total; ++i) {
+        const uint32_t op = static_cast<uint32_t>(orig[i]);
+        const uint32_t ap = static_cast<uint32_t>(ai[i]);
+        alphaBuf[i] = static_cast<uint8_t>((op >> 24) & 0xFFu);
+
+        const float or_ = static_cast<float>((op >> 16) & 0xFFu) * inv255;
+        const float og = static_cast<float>((op >> 8) & 0xFFu) * inv255;
+        const float ob = static_cast<float>(op & 0xFFu) * inv255;
+
+        const float ar = static_cast<float>((ap >> 16) & 0xFFu) * inv255;
+        const float ag = static_cast<float>((ap >> 8) & 0xFFu) * inv255;
+        const float ab = static_cast<float>(ap & 0xFFu) * inv255;
+
+        const float r = or_ * (1.0f - mix) + ar * mix;
+        const float g = og * (1.0f - mix) + ag * mix;
+        const float b = ob * (1.0f - mix) + ab * mix;
+
+        const size_t idx = i * 3;
+        baseRgb[idx] = r;
+        baseRgb[idx + 1] = g;
+        baseRgb[idx + 2] = b;
+        luma[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    }
+
+    env->ReleaseIntArrayElements(origScaledArgb, orig, JNI_ABORT);
+    env->ReleaseIntArrayElements(aiScaledArgb, ai, JNI_ABORT);
+
+    std::vector<float> blurH(total);
+    std::vector<float> blurLuma(total);
+    if (effSharpen > 0.001f && width >= 3 && height >= 3) {
+        for (int y = 0; y < height; ++y) {
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(width);
+            blurH[row] = 0.75f * luma[row] + 0.25f * luma[row + 1];
+            for (int x = 1; x < width - 1; ++x) {
+                blurH[row + static_cast<size_t>(x)] = 0.25f * luma[row + static_cast<size_t>(x - 1)] +
+                    0.50f * luma[row + static_cast<size_t>(x)] +
+                    0.25f * luma[row + static_cast<size_t>(x + 1)];
+            }
+            blurH[row + static_cast<size_t>(width - 1)] = 0.25f * luma[row + static_cast<size_t>(width - 2)] +
+                0.75f * luma[row + static_cast<size_t>(width - 1)];
+        }
+        for (int y = 0; y < height; ++y) {
+            const int ym = std::max(0, y - 1);
+            const int yp = std::min(height - 1, y + 1);
+            const size_t rM = static_cast<size_t>(ym) * static_cast<size_t>(width);
+            const size_t r0 = static_cast<size_t>(y) * static_cast<size_t>(width);
+            const size_t rP = static_cast<size_t>(yp) * static_cast<size_t>(width);
+            for (int x = 0; x < width; ++x) {
+                blurLuma[r0 + static_cast<size_t>(x)] = 0.25f * blurH[rM + static_cast<size_t>(x)] +
+                    0.50f * blurH[r0 + static_cast<size_t>(x)] +
+                    0.25f * blurH[rP + static_cast<size_t>(x)];
+            }
+        }
+    }
+
+    std::vector<jint> out(total);
+    for (size_t i = 0; i < total; ++i) {
+        const size_t idx = i * 3;
+        float r = baseRgb[idx];
+        float g = baseRgb[idx + 1];
+        float b = baseRgb[idx + 2];
+
+        if (effSharpen > 0.001f && width >= 3 && height >= 3) {
+            const float diff = luma[i] - blurLuma[i];
+            if (std::fabs(diff) > sharpenThreshold) {
+                const float delta = diff * effSharpen;
+                r += delta;
+                g += delta;
+                b += delta;
+            }
+        }
+
+        if (std::fabs(effContrast - 1.0f) > 0.001f) {
+            r = (r - 0.5f) * effContrast + 0.5f;
+            g = (g - 0.5f) * effContrast + 0.5f;
+            b = (b - 0.5f) * effContrast + 0.5f;
+        }
+
+        if (std::fabs(effVibrance - 1.0f) > 0.001f) {
+            const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            r = l + (r - l) * effVibrance;
+            g = l + (g - l) * effVibrance;
+            b = l + (b - l) * effVibrance;
+        }
+
+        if (std::fabs(effWarmth) > 0.0005f) {
+            r += effWarmth;
+            b -= effWarmth * 0.8f;
+        }
+
+        const uint32_t aiVal = static_cast<uint32_t>(alphaBuf[i]);
+        const uint32_t ri = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(r * 255.0f)), 0, 255));
+        const uint32_t gi = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(g * 255.0f)), 0, 255));
+        const uint32_t bi = static_cast<uint32_t>(std::clamp(static_cast<int>(std::lrint(b * 255.0f)), 0, 255));
+        out[i] = static_cast<jint>((aiVal << 24) | (ri << 16) | (gi << 8) | bi);
+    }
+
+    jintArray outArr = env->NewIntArray(static_cast<jsize>(total));
+    if (outArr != nullptr) {
+        env->SetIntArrayRegion(outArr, 0, static_cast<jsize>(total), out.data());
+    }
+    return outArr;
+}
+
 }

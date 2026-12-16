@@ -94,6 +94,150 @@ object CalyNativeEngine {
         }
     }
 
+    fun extractRgbTileNchw(
+        argbPixels: IntArray,
+        imgW: Int,
+        imgH: Int,
+        tileX: Int,
+        tileY: Int,
+        tileW: Int,
+        tileH: Int,
+        outNchw: FloatArray
+    ) {
+        if (isLoaded) {
+            nativeExtractRgbTileNchw(argbPixels, imgW, imgH, tileX, tileY, tileW, tileH, outNchw)
+            return
+        }
+        val plane = tileW * tileH
+        val inv255 = 1f / 255f
+        for (ty in 0 until tileH) {
+            val sy = (tileY + ty).coerceIn(0, imgH - 1)
+            val sRow = sy * imgW
+            val oRow = ty * tileW
+            for (tx in 0 until tileW) {
+                val sx = (tileX + tx).coerceIn(0, imgW - 1)
+                val px = argbPixels[sRow + sx]
+                val idx = oRow + tx
+                outNchw[idx] = ((px ushr 16) and 0xFF) * inv255
+                outNchw[plane + idx] = ((px ushr 8) and 0xFF) * inv255
+                outNchw[plane * 2 + idx] = (px and 0xFF) * inv255
+            }
+        }
+    }
+
+    fun accumulateRgbTile(
+        tileNchw: FloatArray,
+        tileW: Int,
+        tileH: Int,
+        downsample2x: Boolean,
+        dstX: Int,
+        dstY: Int,
+        outW: Int,
+        outH: Int,
+        featherLeft: Int,
+        featherTop: Int,
+        featherRight: Int,
+        featherBottom: Int,
+        accumRgb: FloatArray,
+        accumWeight: FloatArray
+    ) {
+        if (isLoaded) {
+            nativeAccumulateRgbTile(
+                tileNchw, tileW, tileH, downsample2x, dstX, dstY, outW, outH,
+                featherLeft, featherTop, featherRight, featherBottom,
+                accumRgb, accumWeight
+            )
+            return
+        }
+        val plane = tileW * tileH
+        val ds = downsample2x && tileW >= 2 && tileH >= 2
+        val effW = if (ds) tileW / 2 else tileW
+        val effH = if (ds) tileH / 2 else tileH
+        for (ty in 0 until effH) {
+            val oy = dstY + ty
+            if (oy < 0 || oy >= outH) continue
+            val oRow = oy * outW
+            for (tx in 0 until effW) {
+                val ox = dstX + tx
+                if (ox < 0 || ox >= outW) continue
+                val sx = if (ds) tx * 2 else tx
+                val sy = if (ds) ty * 2 else ty
+                val tIdx = sy * tileW + sx
+                val oIdx = oRow + ox
+                accumRgb[oIdx * 3] += tileNchw[tIdx].coerceIn(0f, 1f)
+                accumRgb[oIdx * 3 + 1] += tileNchw[plane + tIdx].coerceIn(0f, 1f)
+                accumRgb[oIdx * 3 + 2] += tileNchw[plane * 2 + tIdx].coerceIn(0f, 1f)
+                accumWeight[oIdx] += 1f
+            }
+        }
+    }
+
+    fun finalizeAccumRgbToArgb(
+        accumRgb: FloatArray,
+        accumWeight: FloatArray,
+        width: Int,
+        height: Int
+    ): IntArray {
+        if (isLoaded) {
+            return nativeFinalizeAccumRgbToArgb(accumRgb, accumWeight, width, height)
+        }
+        val total = width * height
+        return IntArray(total) { i ->
+            val w = if (accumWeight[i] > 1e-6f) 1f / accumWeight[i] else 1f
+            val r = (accumRgb[i * 3] * w * 255f).toInt().coerceIn(0, 255)
+            val g = (accumRgb[i * 3 + 1] * w * 255f).toInt().coerceIn(0, 255)
+            val b = (accumRgb[i * 3 + 2] * w * 255f).toInt().coerceIn(0, 255)
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    fun resizeArgbLanczos3(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int
+    ): IntArray {
+        if (isLoaded) {
+            return nativeResizeArgbLanczos3(srcArgb, srcW, srcH, dstW, dstH)
+        }
+        val out = IntArray(dstW * dstH)
+        val sxRatio = srcW.toFloat() / dstW.toFloat()
+        val syRatio = srcH.toFloat() / dstH.toFloat()
+        for (y in 0 until dstH) {
+            val sy = (y * syRatio).toInt().coerceIn(0, srcH - 1)
+            for (x in 0 until dstW) {
+                val sx = (x * sxRatio).toInt().coerceIn(0, srcW - 1)
+                out[y * dstW + x] = srcArgb[sy * srcW + sx]
+            }
+        }
+        return out
+    }
+
+    fun finishEnhancedImage(
+        origScaledArgb: IntArray,
+        aiScaledArgb: IntArray,
+        width: Int,
+        height: Int,
+        presetOrdinal: Int,
+        strength: Float
+    ): IntArray {
+        if (isLoaded) {
+            return nativeFinishEnhancedImage(origScaledArgb, aiScaledArgb, width, height, presetOrdinal, strength)
+        }
+        val mix = strength.coerceIn(0f, 1f)
+        val total = min(origScaledArgb.size, aiScaledArgb.size)
+        return IntArray(total) { i ->
+            val op = origScaledArgb[i]
+            val ap = aiScaledArgb[i]
+            val a = (op ushr 24) and 0xFF
+            val r = (((op ushr 16) and 0xFF) * (1f - mix) + ((ap ushr 16) and 0xFF) * mix).toInt().coerceIn(0, 255)
+            val g = (((op ushr 8) and 0xFF) * (1f - mix) + ((ap ushr 8) and 0xFF) * mix).toInt().coerceIn(0, 255)
+            val b = ((op and 0xFF) * (1f - mix) + (ap and 0xFF) * mix).toInt().coerceIn(0, 255)
+            (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
     private fun fallbackWaveformPeaks(pcmSamples: ShortArray, bucketCount: Int): FloatArray {
         val out = FloatArray(bucketCount)
         val step = pcmSamples.size.toDouble() / bucketCount.toDouble()
@@ -146,4 +290,51 @@ object CalyNativeEngine {
         presetOrdinal: Int,
         strength: Float
     ): ShortArray
+    private external fun nativeExtractRgbTileNchw(
+        argbPixels: IntArray,
+        imgW: Int,
+        imgH: Int,
+        tileX: Int,
+        tileY: Int,
+        tileW: Int,
+        tileH: Int,
+        outNchw: FloatArray
+    )
+    private external fun nativeAccumulateRgbTile(
+        tileNchw: FloatArray,
+        tileW: Int,
+        tileH: Int,
+        downsample2x: Boolean,
+        dstX: Int,
+        dstY: Int,
+        outW: Int,
+        outH: Int,
+        featherLeft: Int,
+        featherTop: Int,
+        featherRight: Int,
+        featherBottom: Int,
+        accumRgb: FloatArray,
+        accumWeight: FloatArray
+    )
+    private external fun nativeFinalizeAccumRgbToArgb(
+        accumRgb: FloatArray,
+        accumWeight: FloatArray,
+        width: Int,
+        height: Int
+    ): IntArray
+    private external fun nativeResizeArgbLanczos3(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int
+    ): IntArray
+    private external fun nativeFinishEnhancedImage(
+        origScaledArgb: IntArray,
+        aiScaledArgb: IntArray,
+        width: Int,
+        height: Int,
+        presetOrdinal: Int,
+        strength: Float
+    ): IntArray
 }

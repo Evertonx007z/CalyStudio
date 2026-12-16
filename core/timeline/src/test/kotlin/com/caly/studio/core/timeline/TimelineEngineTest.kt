@@ -292,4 +292,50 @@ class TimelineEngineTest {
         assertEquals("CalyStudio Pro", textClips[0].textConfig?.text)
         assertEquals("CalyStudio Pro", textClips[1].textConfig?.text)
     }
+
+    @Test
+    fun imageAiConfigSerializesAndPreservesAcrossSplitAndDuplicate() {
+        var project = sampleProject()
+        val imgCfg = com.caly.studio.core.model.ClipImageConfig(
+            enhanceEnabled = true,
+            enhanceModel = com.caly.studio.core.model.ImageEnhanceModel.ULTRA_PLKSR,
+            enhancePreset = com.caly.studio.core.model.ImageEnhancePreset.PORTRAIT,
+            scaleFactor = com.caly.studio.core.model.ImageScaleFactor.X4,
+            enhanceStrength = 0.82f,
+            bypassCompare = false,
+            enhancedImagePath = "/cache/img1_enhanced.png",
+            sourceWidth = 720,
+            sourceHeight = 1280,
+            outputWidth = 2160,
+            outputHeight = 3840
+        )
+        val img = Clip(
+            id = "img_ai_1",
+            mediaUri = "content://media/photo.png",
+            displayName = "photo.png",
+            kind = MediaKind.IMAGE,
+            startPositionMs = 0L,
+            trimStartMs = 0L,
+            trimEndMs = 4_000L,
+            sourceDurationMs = 4_000L,
+            imageConfig = imgCfg,
+            width = 720,
+            height = 1280
+        )
+        project = TimelineEngine.addClip(project, img)
+        val encoded = CalyProjectSerializer.encode(project)
+        val decoded = CalyProjectSerializer.decode(encoded)
+        val restored = TimelineEngine.findClip(decoded, "img_ai_1")!!
+        assertTrue(restored.imageConfig.enhanceEnabled)
+        assertEquals(com.caly.studio.core.model.ImageEnhanceModel.ULTRA_PLKSR, restored.imageConfig.enhanceModel)
+        assertEquals(com.caly.studio.core.model.ImageScaleFactor.X4, restored.imageConfig.scaleFactor)
+        assertEquals(2160, restored.imageConfig.outputWidth)
+
+        val split = TimelineEngine.splitClip(decoded, "img_ai_1", 2_000L)
+        val splitClips = split.tracks.first { t -> t.clips.any { it.id == "img_ai_1" } }.clips
+        assertEquals(2, splitClips.size)
+        assertTrue(splitClips[0].imageConfig.enhanceEnabled)
+        assertTrue(splitClips[1].imageConfig.enhanceEnabled)
+        assertEquals("/cache/img1_enhanced.png", splitClips[1].imageConfig.enhancedImagePath)
+    }
 }

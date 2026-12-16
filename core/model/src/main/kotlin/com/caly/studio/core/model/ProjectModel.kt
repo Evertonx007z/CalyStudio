@@ -236,6 +236,46 @@ enum class VoiceEnhancePreset(val label: String) {
 }
 
 @Serializable
+enum class ImageEnhanceModel(
+    val label: String,
+    val sizeMb: Float,
+    val minRecommendedRamMb: Long
+) {
+    FAST_V3("Real-ESRGAN v3", 4.6f, 2048L),
+    ULTRA_PLKSR("RealPLKSR", 28.3f, 4096L),
+    ANIME_ART_6B("Real-ESRGAN 6B", 17.1f, 3072L)
+}
+
+@Serializable
+enum class ImageEnhancePreset(val label: String) {
+    NATURAL("Natural"),
+    CRISP("Super Nítido"),
+    PORTRAIT("Retrato"),
+    GRAPHIC("Arte & Logo")
+}
+
+@Serializable
+enum class ImageScaleFactor(val label: String, val multiplier: Int) {
+    X2("2x", 2),
+    X4("4x", 4)
+}
+
+@Serializable
+data class ClipImageConfig(
+    val enhanceEnabled: Boolean = false,
+    val enhanceModel: ImageEnhanceModel = ImageEnhanceModel.FAST_V3,
+    val enhancePreset: ImageEnhancePreset = ImageEnhancePreset.NATURAL,
+    val scaleFactor: ImageScaleFactor = ImageScaleFactor.X2,
+    val enhanceStrength: Float = 0.88f,
+    val bypassCompare: Boolean = false,
+    val enhancedImagePath: String? = null,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val outputWidth: Int = 0,
+    val outputHeight: Int = 0
+)
+
+@Serializable
 data class ClipAudioConfig(
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
@@ -297,6 +337,7 @@ data class Clip(
     val transform: ClipTransform = ClipTransform(),
     val colorGrade: ClipColorGrade = ClipColorGrade(),
     val audioConfig: ClipAudioConfig = ClipAudioConfig(),
+    val imageConfig: ClipImageConfig = ClipImageConfig(),
     val textConfig: ClipTextConfig? = null,
     val keyframes: List<KeyframeTrack> = emptyList(),
     val width: Int = 1920,
