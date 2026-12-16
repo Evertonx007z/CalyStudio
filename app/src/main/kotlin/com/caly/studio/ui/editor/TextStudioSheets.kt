@@ -660,15 +660,17 @@ private val visualEffectPresets = listOf(
 @Composable
 internal fun TextPresetsInspectorBody(
     clip: Clip,
+    isPlaying: Boolean = false,
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit,
     onTriggerAnimPreview: () -> Unit = {}
 ) {
     val cfg = clip.textConfig ?: ClipTextConfig()
     val haptic = LocalHapticFeedback.current
     val prefs = LocalStudioPreferences.current
-    val sharedClockMs = remember { mutableLongStateOf(0L) }
+    val sharedClockMs = remember { mutableLongStateOf(900L) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) return@LaunchedEffect
         val startNs = System.nanoTime()
         while (isActive) {
             sharedClockMs.longValue = (System.nanoTime() - startNs) / 1_000_000L
@@ -1375,6 +1377,7 @@ internal fun TextStyleInspectorBody(
 @Composable
 internal fun TextAnimationInspectorBody(
     clip: Clip,
+    isPlaying: Boolean = false,
     onUpdateClip: (Boolean, (Clip) -> Clip) -> Unit,
     onTriggerAnimPreview: () -> Unit = {}
 ) {
@@ -1382,9 +1385,10 @@ internal fun TextAnimationInspectorBody(
     val haptic = LocalHapticFeedback.current
     val prefs = LocalStudioPreferences.current
     var animTab by remember { mutableIntStateOf(0) }
-    val sharedClockMs = remember { mutableLongStateOf(0L) }
+    val sharedClockMs = remember { mutableLongStateOf(780L) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) return@LaunchedEffect
         val startNs = System.nanoTime()
         while (isActive) {
             sharedClockMs.longValue = (System.nanoTime() - startNs) / 1_000_000L

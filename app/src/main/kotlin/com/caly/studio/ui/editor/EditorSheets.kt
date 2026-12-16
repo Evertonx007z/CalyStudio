@@ -166,6 +166,7 @@ fun ClipInspectorPanel(
     clip: Clip?,
     tab: InspectorTab,
     playheadMs: Long = 0L,
+    isPlaying: Boolean = false,
     onUpdateClip: (commit: Boolean, (Clip) -> Clip) -> Unit,
     onPickCustomFont: () -> Unit = {},
     onTriggerTextAnimPreview: () -> Unit = {},
@@ -383,6 +384,7 @@ fun ClipInspectorPanel(
                     )
                     InspectorTab.TEXT_PRESETS -> TextPresetsInspectorBody(
                         clip = clip,
+                        isPlaying = isPlaying,
                         onUpdateClip = onUpdateClip,
                         onTriggerAnimPreview = onTriggerTextAnimPreview
                     )
@@ -397,6 +399,7 @@ fun ClipInspectorPanel(
                     )
                     InspectorTab.TEXT_ANIMATION -> TextAnimationInspectorBody(
                         clip = clip,
+                        isPlaying = isPlaying,
                         onUpdateClip = onUpdateClip,
                         onTriggerAnimPreview = onTriggerTextAnimPreview
                     )

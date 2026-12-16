@@ -931,7 +931,8 @@ fun EditorScreen(
                             } else {
                                 uiState.inspectorTab
                             },
-                            playheadMs = playheadState.longValue,
+                            playheadMs = if (uiState.inspectorTab == InspectorTab.KEYFRAMES || !uiState.isPlaying) playheadState.longValue else 0L,
+                            isPlaying = uiState.isPlaying,
                             onUpdateClip = onUpdateClip,
                             onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                             onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
@@ -1111,7 +1112,8 @@ fun EditorScreen(
                             ClipInspectorPanel(
                                 clip = uiState.selectedClip,
                                 tab = uiState.inspectorTab,
-                                playheadMs = playheadState.longValue,
+                                playheadMs = if (uiState.inspectorTab == InspectorTab.KEYFRAMES || !uiState.isPlaying) playheadState.longValue else 0L,
+                                isPlaying = uiState.isPlaying,
                                 onUpdateClip = onUpdateClip,
                                 onPickCustomFont = { fontPicker.launch(arrayOf("*/*")) },
                                 onTriggerTextAnimPreview = { textAnimPreviewNonce++ },
@@ -1923,7 +1925,7 @@ private fun PreviewCanvasContent(
         return latestBaseClip ?: ov ?: latestTextClips.lastOrNull()
     }
 
-    val textIdsKey = textClips.map { it.id }
+    val textIdsKey = remember(textClips) { textClips.map { it.id } }
 
     Box(
         modifier = Modifier
@@ -2191,26 +2193,26 @@ private fun ClipPreviewLayer(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val localMs = if (clip.hasAnyKeyframes) {
-        (playheadMsProvider() - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+    val grade = if (clip.hasColorKeyframes) {
+        val localMs = (playheadMsProvider() - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        clip.evaluateColorGradeAt(localMs)
     } else {
-        0L
+        clip.colorGrade
     }
-    val transform = if (clip.hasAnyKeyframes) clip.evaluateTransformAt(localMs) else clip.transform
-    val grade = if (clip.hasAnyKeyframes) clip.evaluateColorGradeAt(localMs) else clip.colorGrade
+    val baseScaleMode = clip.transform.scaleMode
     val cw = canvasSize.width.coerceAtLeast(1).toFloat()
     val ch = canvasSize.height.coerceAtLeast(1).toFloat()
     val (fitW, fitH) = computeFittedMediaSize(
         canvasSize = canvasSize,
         mediaRatio = mediaRatio,
-        fillCanvas = !isOverlay && transform.scaleMode == VideoScaleMode.FILL
+        fillCanvas = !isOverlay && baseScaleMode == VideoScaleMode.FILL
     )
     val fitWDp = with(density) { fitW.toDp() }
     val fitHDp = with(density) { fitH.toDp() }
 
     val resizeMode = if (isOverlay) {
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    } else when (transform.scaleMode) {
+    } else when (baseScaleMode) {
         VideoScaleMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
@@ -2221,15 +2223,24 @@ private fun ClipPreviewLayer(
         modifier.fillMaxSize()
     }
 
+    val latestClip by rememberUpdatedState(clip)
+    val latestPlayheadProvider by rememberUpdatedState(playheadMsProvider)
     val layerModifier = sizeModifier
         .graphicsLayer {
-            scaleX = transform.scale.coerceIn(0.20f, 3f)
-            scaleY = transform.scale.coerceIn(0.20f, 3f)
-            translationX = transform.translationX * cw
-            translationY = transform.translationY * ch
-            rotationZ = transform.rotationDegrees
-            alpha = transform.opacity.coerceIn(0f, 1f)
-            if (isOverlay && transform.scale < 0.99f) {
+            val c = latestClip
+            val t = if (c.hasTransformKeyframes) {
+                val localMs = (latestPlayheadProvider() - c.startPositionMs).coerceIn(0L, c.timelineDurationMs)
+                c.evaluateTransformAt(localMs)
+            } else {
+                c.transform
+            }
+            scaleX = t.scale.coerceIn(0.20f, 3f)
+            scaleY = t.scale.coerceIn(0.20f, 3f)
+            translationX = t.translationX * cw
+            translationY = t.translationY * ch
+            rotationZ = t.rotationDegrees
+            alpha = t.opacity.coerceIn(0f, 1f)
+            if (isOverlay && t.scale < 0.99f) {
                 shape = RoundedCornerShape(12.dp)
                 this.clip = true
             }
@@ -2276,7 +2287,7 @@ private fun ClipPreviewLayer(
             Image(
                 bitmap = imageBitmap!!,
                 contentDescription = clip.displayName,
-                contentScale = if (isOverlay || transform.scaleMode == VideoScaleMode.FILL) ContentScale.Crop else ContentScale.Fit,
+                contentScale = if (isOverlay || baseScaleMode == VideoScaleMode.FILL) ContentScale.Crop else ContentScale.Fit,
                 colorFilter = composeColorFilter,
                 modifier = layerModifier
             )
@@ -2301,7 +2312,8 @@ private fun ClipPreviewLayer(
                 if (view.resizeMode != resizeMode) {
                     view.resizeMode = resizeMode
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && view.tag != grade) {
+                    view.tag = grade
                     if (grade.isNeutral) {
                         view.setRenderEffect(null)
                     } else {

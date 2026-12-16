@@ -1,16 +1,22 @@
 package com.caly.studio.engine.shaders
 
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.util.LruCache
 import com.caly.studio.core.model.BezierEasing
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ClipTextConfig
@@ -22,9 +28,12 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 object CalyFontCache {
@@ -76,6 +85,77 @@ object CalyFontCache {
 
 object CalyTextRenderer {
     private const val SCRAMBLE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#@%&*+=/?"
+    private const val MAX_SPRITE_CACHE_BYTES = 18 * 1024 * 1024
+    private const val MAX_SPRITE_EDGE_PX = 2048
+
+    private val cyanFilter = PorterDuffColorFilter(Color.rgb(0, 240, 255), PorterDuff.Mode.SRC_ATOP)
+    private val magentaFilter = PorterDuffColorFilter(Color.rgb(255, 30, 142), PorterDuff.Mode.SRC_ATOP)
+
+    private class CachedSprite(
+        val bitmap: Bitmap,
+        val boxW: Float,
+        val boxH: Float,
+        val drawLeft: Float,
+        val drawTop: Float,
+        val drawW: Float,
+        val drawH: Float
+    )
+
+    private class CachedTokenSprite(
+        val bitmap: Bitmap,
+        val drawLeft: Float,
+        val drawTop: Float,
+        val drawW: Float,
+        val drawH: Float
+    )
+
+    private class CachedLayout(
+        val lines: List<String>,
+        val lineWidths: FloatArray,
+        val maxLineWidth: Float,
+        val glyphHeight: Float,
+        val lineStep: Float,
+        val ascent: Float,
+        val totalTextH: Float,
+        val boxW: Float,
+        val boxH: Float
+    )
+
+    private class DrawScratch {
+        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val glitchPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val rect = RectF()
+        val dstRect = RectF()
+        val camera = Camera()
+        val matrix = Matrix()
+        val hueMatrix = ColorMatrix()
+    }
+
+    private val scratchThreadLocal = ThreadLocal.withInitial { DrawScratch() }
+
+    private val blockSpriteCache = object : LruCache<String, CachedSprite>(MAX_SPRITE_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: CachedSprite): Int = value.bitmap.allocationByteCount.coerceAtLeast(1)
+    }
+
+    private val tokenSpriteCache = object : LruCache<String, CachedTokenSprite>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: CachedTokenSprite): Int = value.bitmap.allocationByteCount.coerceAtLeast(1)
+    }
+
+    private val layoutCache = LruCache<String, CachedLayout>(64)
 
     data class TextLayoutMetrics(
         val boxWidthPx: Float,
@@ -88,18 +168,10 @@ object CalyTextRenderer {
         canvasHeight: Float
     ): TextLayoutMetrics {
         val unit = (min(canvasWidth, canvasHeight) / 420f).coerceAtLeast(0.25f)
-        val paint = buildBasePaint(config, unit)
-        val rawText = config.resolvedDisplayText.ifEmpty { " " }
-        val lines = wrapTextLines(rawText, paint, canvasWidth * 0.86f)
-        val fm = paint.fontMetrics
-        val lineH = (fm.descent - fm.ascent) * config.lineHeightMultiplier.coerceIn(0.8f, 2.2f)
-        val maxLineW = lines.maxOfOrNull { paint.measureText(it) } ?: (40f * unit)
-        val padH = if (config.bgEnabled) config.bgPaddingH * unit else 12f * unit
-        val padV = if (config.bgEnabled) config.bgPaddingV * unit else 8f * unit
-        val totalH = (lineH * lines.size).coerceAtLeast(lineH)
+        val layout = resolveLayout(config, config.resolvedDisplayText.ifEmpty { " " }, canvasWidth, unit)
         return TextLayoutMetrics(
-            boxWidthPx = (maxLineW + padH * 2f).coerceAtLeast(48f * unit),
-            boxHeightPx = (totalH + padV * 2f).coerceAtLeast(32f * unit)
+            boxWidthPx = layout.boxW,
+            boxHeightPx = layout.boxH
         )
     }
 
@@ -159,7 +231,7 @@ object CalyTextRenderer {
         var animOffsetY = 0f
         var animSkewX = 0f
         var animRotDeg = 0f
-        var animBlurRadius = 0f
+        var softFocusAmount = 0f
         var animTrackingDelta = 0f
         var flip3DAngleX = 0f
         var glitchStrength = 0f
@@ -171,7 +243,7 @@ object CalyTextRenderer {
             TextAnimationType.FADE_BLUR -> {
                 val e = BezierEasing.EASE_OUT.evaluate(animProgress)
                 animAlpha = e
-                animBlurRadius = (1f - e) * 18f * unit
+                softFocusAmount = (1f - e)
                 val s = 0.94f + 0.06f * e
                 animScaleX = s
                 animScaleY = s
@@ -302,6 +374,65 @@ object CalyTextRenderer {
         val finalAlpha = (transform.opacity * animAlpha * loopAlpha).coerceIn(0f, 1f)
         if (finalAlpha <= 0.005f) return
 
+        val scratch = scratchThreadLocal.get()!!
+        val cx = canvasWidth * (0.5f + transform.translationX)
+        val cy = canvasHeight * (0.5f + transform.translationY)
+
+        val isTextContentDynamic = activeAnim == TextAnimationType.TYPEWRITER ||
+            activeAnim == TextAnimationType.DECODE_SCRAMBLE ||
+            abs(animTrackingDelta) > 0.001f
+
+        val isPerCharKinetic = (activeAnim == TextAnimationType.KINETIC_CHAR_UP || waveCharsPhase >= 0f) &&
+            abs(config.curveDegrees) <= 1f && !isTextContentDynamic
+
+        val isPerWordKinetic = activeAnim == TextAnimationType.KINETIC_WORD_POP &&
+            abs(config.curveDegrees) <= 1f && !isTextContentDynamic
+
+        if (!isTextContentDynamic && !isPerCharKinetic && !isPerWordKinetic) {
+            val sprite = obtainBlockSprite(config, rawDisplay, canvasWidth, unit)
+            val boxRect = scratch.rect.apply {
+                set(-sprite.boxW * 0.5f, -sprite.boxH * 0.5f, sprite.boxW * 0.5f, sprite.boxH * 0.5f)
+            }
+
+            canvas.save()
+            canvas.translate(cx + loopOffsetX + (if (!useMaskClip) animOffsetX else 0f), cy + loopOffsetY)
+            canvas.rotate(transform.rotationDegrees + animRotDeg + loopRotDeg)
+
+            val totalScaleX = (transform.scale * animScaleX * loopScale).coerceIn(0.05f, 6f)
+            val totalScaleY = (transform.scale * animScaleY * loopScale).coerceIn(0.05f, 6f)
+            canvas.scale(totalScaleX, totalScaleY)
+
+            if (abs(animSkewX) > 0.001f) {
+                canvas.skew(animSkewX, 0f)
+            }
+            apply3DFlipIfNeeded(canvas, scratch, flip3DAngleX)
+
+            drawBackdropIfEnabled(canvas, scratch, config, boxRect, unit, finalAlpha)
+
+            if (useMaskClip) {
+                val expand = maxOf(config.glowRadiusDp * unit, config.strokeWidthDp * unit, 8f * unit)
+                canvas.clipRect(boxRect.left - expand, boxRect.top - expand, boxRect.right + expand, boxRect.bottom + expand)
+                canvas.translate(0f, animOffsetY * (sprite.boxH * 1.15f))
+            }
+
+            drawSpriteWithEffects(
+                canvas = canvas,
+                scratch = scratch,
+                bitmap = sprite.bitmap,
+                left = sprite.drawLeft,
+                top = sprite.drawTop,
+                width = sprite.drawW,
+                height = sprite.drawH,
+                alpha = finalAlpha,
+                unit = unit,
+                glitchStrength = glitchStrength,
+                softFocusAmount = softFocusAmount,
+                hueShiftDeg = hueShiftDeg
+            )
+            canvas.restore()
+            return
+        }
+
         val effectiveText = when (activeAnim) {
             TextAnimationType.TYPEWRITER -> {
                 val count = ((rawDisplay.length * animProgress) + 0.001f).toInt().coerceIn(0, rawDisplay.length)
@@ -332,25 +463,13 @@ object CalyTextRenderer {
             config
         }
 
-        val basePaint = buildBasePaint(effectiveConfig, unit)
-        val lines = wrapTextLines(effectiveText.ifEmpty { " " }, basePaint, canvasWidth * 0.86f)
-        val fm = basePaint.fontMetrics
-        val glyphHeight = fm.descent - fm.ascent
-        val lineStep = glyphHeight * effectiveConfig.lineHeightMultiplier.coerceIn(0.8f, 2.2f)
-        val maxLineWidth = lines.maxOfOrNull { basePaint.measureText(it) } ?: (36f * unit)
-        val totalTextH = (lineStep * lines.size).coerceAtLeast(glyphHeight)
-
-        val padH = if (effectiveConfig.bgEnabled) effectiveConfig.bgPaddingH * unit else 12f * unit
-        val padV = if (effectiveConfig.bgEnabled) effectiveConfig.bgPaddingV * unit else 8f * unit
-        val boxW = (maxLineWidth + padH * 2f).coerceAtLeast(48f * unit)
-        val boxH = (totalTextH + padV * 2f).coerceAtLeast(32f * unit)
-        val boxRect = RectF(-boxW * 0.5f, -boxH * 0.5f, boxW * 0.5f, boxH * 0.5f)
-
-        val cx = canvasWidth * (0.5f + transform.translationX)
-        val cy = canvasHeight * (0.5f + transform.translationY)
+        val layout = resolveLayout(effectiveConfig, effectiveText.ifEmpty { " " }, canvasWidth, unit)
+        val boxRect = scratch.rect.apply {
+            set(-layout.boxW * 0.5f, -layout.boxH * 0.5f, layout.boxW * 0.5f, layout.boxH * 0.5f)
+        }
 
         canvas.save()
-        canvas.translate(cx + loopOffsetX + (if (!useMaskClip) animOffsetX else 0f), cy + loopOffsetY)
+        canvas.translate(cx + loopOffsetX + animOffsetX, cy + loopOffsetY)
         canvas.rotate(transform.rotationDegrees + animRotDeg + loopRotDeg)
 
         val totalScaleX = (transform.scale * animScaleX * loopScale).coerceIn(0.05f, 6f)
@@ -360,153 +479,210 @@ object CalyTextRenderer {
         if (abs(animSkewX) > 0.001f) {
             canvas.skew(animSkewX, 0f)
         }
+        apply3DFlipIfNeeded(canvas, scratch, flip3DAngleX)
 
-        if (abs(flip3DAngleX) > 0.2f) {
-            val camera = Camera()
-            val matrix = Matrix()
-            camera.save()
-            camera.rotateX(flip3DAngleX)
-            camera.getMatrix(matrix)
-            camera.restore()
-            canvas.concat(matrix)
-        }
+        drawBackdropIfEnabled(canvas, scratch, effectiveConfig, boxRect, unit, finalAlpha)
 
-        if (effectiveConfig.bgEnabled) {
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
-                color = effectiveConfig.bgColorArgb.toInt()
-                alpha = (Color.alpha(effectiveConfig.bgColorArgb.toInt()) * effectiveConfig.bgAlpha.coerceIn(0f, 1f) * finalAlpha).toInt().coerceIn(0, 255)
-            }
-            val radius = effectiveConfig.bgCornerRadiusDp * unit
-            canvas.drawRoundRect(boxRect, radius, radius, bgPaint)
-        }
+        val startTopY = -layout.totalTextH * 0.5f + (layout.lineStep - layout.glyphHeight) * 0.5f - layout.ascent
 
-        if (useMaskClip) {
-            val expand = maxOf(effectiveConfig.glowRadiusDp * unit, effectiveConfig.strokeWidthDp * unit, 8f * unit)
-            canvas.clipRect(boxRect.left - expand, boxRect.top - expand, boxRect.right + expand, boxRect.bottom + expand)
-            canvas.translate(0f, animOffsetY * (boxH * 1.15f))
-        }
-
-        val startTopY = -totalTextH * 0.5f + (lineStep - glyphHeight) * 0.5f - fm.ascent
-
-        val fillPrimary = shiftHue(effectiveConfig.textColorArgb.toInt(), hueShiftDeg)
-        val fillSecondary = shiftHue(effectiveConfig.gradientEndColorArgb.toInt(), hueShiftDeg)
-        val glowCol = shiftHue(effectiveConfig.glowColorArgb.toInt(), hueShiftDeg)
-
-        val usePerChar = (activeAnim == TextAnimationType.KINETIC_CHAR_UP) ||
-            (waveCharsPhase >= 0f && abs(effectiveConfig.curveDegrees) <= 1f)
-        val usePerWord = activeAnim == TextAnimationType.KINETIC_WORD_POP && abs(effectiveConfig.curveDegrees) <= 1f
-
-        if (abs(effectiveConfig.curveDegrees) > 1f) {
-            drawCurvedLines(
+        if (isPerCharKinetic) {
+            drawCachedKineticCharacters(
                 canvas = canvas,
-                lines = lines,
+                scratch = scratch,
+                layout = layout,
                 config = effectiveConfig,
-                basePaint = basePaint,
-                unit = unit,
-                finalAlpha = finalAlpha,
-                fillPrimary = fillPrimary,
-                fillSecondary = fillSecondary,
-                glowCol = glowCol,
-                boxRect = boxRect,
-                animBlurRadius = animBlurRadius,
-                glitchStrength = glitchStrength
-            )
-        } else if (usePerChar) {
-            drawKineticCharacters(
-                canvas = canvas,
-                lines = lines,
-                config = effectiveConfig,
-                basePaint = basePaint,
                 unit = unit,
                 startTopY = startTopY,
-                lineStep = lineStep,
-                maxLineWidth = maxLineWidth,
                 finalAlpha = finalAlpha,
-                fillPrimary = fillPrimary,
-                fillSecondary = fillSecondary,
-                glowCol = glowCol,
-                boxRect = boxRect,
                 isCharUp = activeAnim == TextAnimationType.KINETIC_CHAR_UP,
                 animProgress = animProgress,
                 wavePhase = waveCharsPhase,
                 loopIntensity = loopIntensity,
-                animBlurRadius = animBlurRadius,
-                glitchStrength = glitchStrength
+                glitchStrength = glitchStrength,
+                hueShiftDeg = hueShiftDeg
             )
-        } else if (usePerWord) {
-            drawKineticWords(
+        } else if (isPerWordKinetic) {
+            drawCachedKineticWords(
                 canvas = canvas,
-                lines = lines,
+                scratch = scratch,
+                layout = layout,
                 config = effectiveConfig,
-                basePaint = basePaint,
                 unit = unit,
                 startTopY = startTopY,
-                lineStep = lineStep,
-                maxLineWidth = maxLineWidth,
                 finalAlpha = finalAlpha,
-                fillPrimary = fillPrimary,
-                fillSecondary = fillSecondary,
-                glowCol = glowCol,
-                boxRect = boxRect,
                 animProgress = animProgress,
-                animBlurRadius = animBlurRadius,
-                glitchStrength = glitchStrength
+                glitchStrength = glitchStrength,
+                hueShiftDeg = hueShiftDeg
             )
         } else {
-            lines.forEachIndexed { idx, line ->
-                val lineW = basePaint.measureText(line)
-                val x = alignedLineStartX(effectiveConfig.alignment, lineW, maxLineWidth)
-                val y = startTopY + idx * lineStep
-                drawStyledSegment(
-                    canvas = canvas,
-                    text = line,
-                    x = x,
-                    y = y,
-                    config = effectiveConfig,
-                    basePaint = basePaint,
-                    unit = unit,
-                    alphaFactor = finalAlpha,
-                    fillPrimary = fillPrimary,
-                    fillSecondary = fillSecondary,
-                    glowCol = glowCol,
-                    boxRect = boxRect,
-                    animBlurRadius = animBlurRadius,
-                    glitchStrength = glitchStrength
-                )
-            }
+            drawDynamicGpuLines(
+                canvas = canvas,
+                scratch = scratch,
+                layout = layout,
+                config = effectiveConfig,
+                unit = unit,
+                startTopY = startTopY,
+                finalAlpha = finalAlpha,
+                boxRect = boxRect,
+                glitchStrength = glitchStrength,
+                hueShiftDeg = hueShiftDeg
+            )
         }
 
         canvas.restore()
     }
 
-    private fun drawKineticCharacters(
-        canvas: Canvas,
-        lines: List<String>,
+    private fun obtainBlockSprite(
         config: ClipTextConfig,
-        basePaint: Paint,
+        rawText: String,
+        canvasWidth: Float,
+        unit: Float
+    ): CachedSprite {
+        val unitBucket = (unit * 20f).roundToInt()
+        val widthBucket = (canvasWidth / 24f).roundToInt()
+        val key = buildSpriteKey(config, rawText, unitBucket, widthBucket)
+        blockSpriteCache.get(key)?.let { return it }
+
+        val layout = resolveLayout(config, rawText.ifEmpty { " " }, canvasWidth, unit)
+        val extraPad = computeEffectsPadding(config, unit)
+        val rawW = (layout.boxW + extraPad * 2f).coerceAtLeast(8f)
+        val rawH = (layout.boxH + extraPad * 2f).coerceAtLeast(8f)
+        val scaleDown = min(1f, MAX_SPRITE_EDGE_PX.toFloat() / maxOf(rawW, rawH))
+        val bmpW = ceil(rawW * scaleDown).toInt().coerceIn(4, MAX_SPRITE_EDGE_PX)
+        val bmpH = ceil(rawH * scaleDown).toInt().coerceIn(4, MAX_SPRITE_EDGE_PX)
+
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val offCanvas = Canvas(bitmap)
+        offCanvas.save()
+        offCanvas.scale(scaleDown, scaleDown)
+        offCanvas.translate(rawW * 0.5f, rawH * 0.5f)
+
+        val basePaint = buildBasePaint(config, unit)
+        val boxRect = RectF(-layout.boxW * 0.5f, -layout.boxH * 0.5f, layout.boxW * 0.5f, layout.boxH * 0.5f)
+        val fillPrimary = config.textColorArgb.toInt()
+        val fillSecondary = config.gradientEndColorArgb.toInt()
+        val glowCol = config.glowColorArgb.toInt()
+
+        if (abs(config.curveDegrees) > 1f) {
+            drawCurvedLinesOffline(
+                canvas = offCanvas,
+                lines = layout.lines,
+                config = config,
+                basePaint = basePaint,
+                unit = unit,
+                fillPrimary = fillPrimary,
+                fillSecondary = fillSecondary,
+                glowCol = glowCol,
+                boxRect = boxRect
+            )
+        } else {
+            val startTopY = -layout.totalTextH * 0.5f + (layout.lineStep - layout.glyphHeight) * 0.5f - layout.ascent
+            layout.lines.forEachIndexed { idx, line ->
+                val lineW = layout.lineWidths[idx]
+                val x = alignedLineStartX(config.alignment, lineW, layout.maxLineWidth)
+                val y = startTopY + idx * layout.lineStep
+                applyOfflineStyledPasses(
+                    config = config,
+                    basePaint = basePaint,
+                    unit = unit,
+                    fillPrimary = fillPrimary,
+                    fillSecondary = fillSecondary,
+                    glowCol = glowCol,
+                    boxRect = boxRect
+                ) { paint, ox, oy ->
+                    offCanvas.drawText(line, x + ox, y + oy, paint)
+                }
+            }
+        }
+        offCanvas.restore()
+
+        val sprite = CachedSprite(
+            bitmap = bitmap,
+            boxW = layout.boxW,
+            boxH = layout.boxH,
+            drawLeft = -rawW * 0.5f,
+            drawTop = -rawH * 0.5f,
+            drawW = rawW,
+            drawH = rawH
+        )
+        blockSpriteCache.put(key, sprite)
+        return sprite
+    }
+
+    private fun obtainTokenSprite(
+        config: ClipTextConfig,
+        token: String,
+        tokenWidth: Float,
+        glyphHeight: Float,
+        ascent: Float,
+        unit: Float
+    ): CachedTokenSprite {
+        val unitBucket = (unit * 20f).roundToInt()
+        val key = "tok|${buildSpriteKey(config, token, unitBucket, 0)}"
+        tokenSpriteCache.get(key)?.let { return it }
+
+        val extraPad = computeEffectsPadding(config, unit)
+        val rawW = (tokenWidth + extraPad * 2f).coerceAtLeast(8f)
+        val rawH = (glyphHeight + extraPad * 2f).coerceAtLeast(8f)
+        val scaleDown = min(1f, 512f / maxOf(rawW, rawH))
+        val bmpW = ceil(rawW * scaleDown).toInt().coerceIn(4, 512)
+        val bmpH = ceil(rawH * scaleDown).toInt().coerceIn(4, 512)
+
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val offCanvas = Canvas(bitmap)
+        offCanvas.save()
+        offCanvas.scale(scaleDown, scaleDown)
+        val baselineInBmp = extraPad - ascent
+        val basePaint = buildBasePaint(config, unit)
+        val boxRect = RectF(-tokenWidth * 0.5f, -glyphHeight * 0.5f, tokenWidth * 0.5f, glyphHeight * 0.5f)
+        offCanvas.translate(rawW * 0.5f, baselineInBmp)
+        applyOfflineStyledPasses(
+            config = config,
+            basePaint = basePaint,
+            unit = unit,
+            fillPrimary = config.textColorArgb.toInt(),
+            fillSecondary = config.gradientEndColorArgb.toInt(),
+            glowCol = config.glowColorArgb.toInt(),
+            boxRect = boxRect
+        ) { paint, ox, oy ->
+            offCanvas.drawText(token, -tokenWidth * 0.5f + ox, oy, paint)
+        }
+        offCanvas.restore()
+
+        val sprite = CachedTokenSprite(
+            bitmap = bitmap,
+            drawLeft = -rawW * 0.5f,
+            drawTop = -baselineInBmp,
+            drawW = rawW,
+            drawH = rawH
+        )
+        tokenSpriteCache.put(key, sprite)
+        return sprite
+    }
+
+    private fun drawCachedKineticCharacters(
+        canvas: Canvas,
+        scratch: DrawScratch,
+        layout: CachedLayout,
+        config: ClipTextConfig,
         unit: Float,
         startTopY: Float,
-        lineStep: Float,
-        maxLineWidth: Float,
         finalAlpha: Float,
-        fillPrimary: Int,
-        fillSecondary: Int,
-        glowCol: Int,
-        boxRect: RectF,
         isCharUp: Boolean,
         animProgress: Float,
         wavePhase: Float,
         loopIntensity: Float,
-        animBlurRadius: Float,
-        glitchStrength: Float
+        glitchStrength: Float,
+        hueShiftDeg: Float
     ) {
-        val totalChars = lines.sumOf { it.length }.coerceAtLeast(1)
+        val basePaint = buildBasePaint(config, unit)
+        val totalChars = layout.lines.sumOf { it.length }.coerceAtLeast(1)
         var globalIdx = 0
-        lines.forEachIndexed { lineIdx, line ->
-            val lineW = basePaint.measureText(line)
-            var cursorX = alignedLineStartX(config.alignment, lineW, maxLineWidth)
-            val baseY = startTopY + lineIdx * lineStep
+
+        layout.lines.forEachIndexed { lineIdx, line ->
+            val lineW = layout.lineWidths[lineIdx]
+            var cursorX = alignedLineStartX(config.alignment, lineW, layout.maxLineWidth)
+            val baseY = startTopY + lineIdx * layout.lineStep
             for (ch in line) {
                 val s = ch.toString()
                 val cw = basePaint.measureText(s)
@@ -518,34 +694,40 @@ object CalyTextRenderer {
                     val delay = (globalIdx.toFloat() / totalChars.toFloat()) * staggerSpan
                     val localT = ((animProgress - delay) / (1f - staggerSpan)).coerceIn(0f, 1f)
                     val eased = BezierEasing.OVERSHOOT.evaluate(localT)
-                    dy += (1f - eased) * lineStep * 0.72f
+                    dy += (1f - eased) * layout.lineStep * 0.72f
                     charScale *= (0.78f + 0.22f * eased).coerceAtLeast(0.1f)
                     charAlpha *= (localT * 2.2f).coerceIn(0f, 1f)
                 }
                 if (wavePhase >= 0f) {
                     dy += sin((wavePhase - globalIdx * 0.55f).toDouble()).toFloat() * 9f * unit * loopIntensity
                 }
-                if (charAlpha > 0.01f) {
+                if (charAlpha > 0.01f && !ch.isWhitespace()) {
+                    val tokenSprite = obtainTokenSprite(
+                        config = config,
+                        token = s,
+                        tokenWidth = cw,
+                        glyphHeight = layout.glyphHeight,
+                        ascent = layout.ascent,
+                        unit = unit
+                    )
                     canvas.save()
                     canvas.translate(cursorX + cw * 0.5f, baseY + dy)
                     if (abs(charScale - 1f) > 0.005f) {
                         canvas.scale(charScale, charScale)
                     }
-                    drawStyledSegment(
+                    drawSpriteWithEffects(
                         canvas = canvas,
-                        text = s,
-                        x = -cw * 0.5f,
-                        y = 0f,
-                        config = config,
-                        basePaint = basePaint,
+                        scratch = scratch,
+                        bitmap = tokenSprite.bitmap,
+                        left = tokenSprite.drawLeft,
+                        top = tokenSprite.drawTop,
+                        width = tokenSprite.drawW,
+                        height = tokenSprite.drawH,
+                        alpha = charAlpha,
                         unit = unit,
-                        alphaFactor = charAlpha,
-                        fillPrimary = fillPrimary,
-                        fillSecondary = fillSecondary,
-                        glowCol = glowCol,
-                        boxRect = boxRect,
-                        animBlurRadius = animBlurRadius,
-                        glitchStrength = glitchStrength
+                        glitchStrength = glitchStrength,
+                        softFocusAmount = 0f,
+                        hueShiftDeg = hueShiftDeg
                     )
                     canvas.restore()
                 }
@@ -555,33 +737,28 @@ object CalyTextRenderer {
         }
     }
 
-    private fun drawKineticWords(
+    private fun drawCachedKineticWords(
         canvas: Canvas,
-        lines: List<String>,
+        scratch: DrawScratch,
+        layout: CachedLayout,
         config: ClipTextConfig,
-        basePaint: Paint,
         unit: Float,
         startTopY: Float,
-        lineStep: Float,
-        maxLineWidth: Float,
         finalAlpha: Float,
-        fillPrimary: Int,
-        fillSecondary: Int,
-        glowCol: Int,
-        boxRect: RectF,
         animProgress: Float,
-        animBlurRadius: Float,
-        glitchStrength: Float
+        glitchStrength: Float,
+        hueShiftDeg: Float
     ) {
-        val tokenized = lines.map { it.split(" ") }
+        val basePaint = buildBasePaint(config, unit)
+        val tokenized = layout.lines.map { it.split(" ") }
         val totalWords = tokenized.sumOf { it.size }.coerceAtLeast(1)
         val spaceW = basePaint.measureText(" ")
         var globalWordIdx = 0
 
         tokenized.forEachIndexed { lineIdx, words ->
-            val lineW = basePaint.measureText(lines[lineIdx])
-            var cursorX = alignedLineStartX(config.alignment, lineW, maxLineWidth)
-            val baseY = startTopY + lineIdx * lineStep
+            val lineW = layout.lineWidths[lineIdx]
+            var cursorX = alignedLineStartX(config.alignment, lineW, layout.maxLineWidth)
+            val baseY = startTopY + lineIdx * layout.lineStep
 
             words.forEachIndexed { wIdx, word ->
                 val ww = basePaint.measureText(word)
@@ -593,24 +770,30 @@ object CalyTextRenderer {
                 val dy = (1f - BezierEasing.EASE_OUT.evaluate(localT)) * 12f * unit
 
                 if (wordAlpha > 0.01f && word.isNotEmpty()) {
+                    val tokenSprite = obtainTokenSprite(
+                        config = config,
+                        token = word,
+                        tokenWidth = ww,
+                        glyphHeight = layout.glyphHeight,
+                        ascent = layout.ascent,
+                        unit = unit
+                    )
                     canvas.save()
                     canvas.translate(cursorX + ww * 0.5f, baseY + dy)
                     canvas.scale(popScale, popScale)
-                    drawStyledSegment(
+                    drawSpriteWithEffects(
                         canvas = canvas,
-                        text = word,
-                        x = -ww * 0.5f,
-                        y = 0f,
-                        config = config,
-                        basePaint = basePaint,
+                        scratch = scratch,
+                        bitmap = tokenSprite.bitmap,
+                        left = tokenSprite.drawLeft,
+                        top = tokenSprite.drawTop,
+                        width = tokenSprite.drawW,
+                        height = tokenSprite.drawH,
+                        alpha = wordAlpha,
                         unit = unit,
-                        alphaFactor = wordAlpha,
-                        fillPrimary = fillPrimary,
-                        fillSecondary = fillSecondary,
-                        glowCol = glowCol,
-                        boxRect = boxRect,
-                        animBlurRadius = animBlurRadius,
-                        glitchStrength = glitchStrength
+                        glitchStrength = glitchStrength,
+                        softFocusAmount = 0f,
+                        hueShiftDeg = hueShiftDeg
                     )
                     canvas.restore()
                 }
@@ -620,19 +803,203 @@ object CalyTextRenderer {
         }
     }
 
-    private fun drawCurvedLines(
+    private fun drawDynamicGpuLines(
+        canvas: Canvas,
+        scratch: DrawScratch,
+        layout: CachedLayout,
+        config: ClipTextConfig,
+        unit: Float,
+        startTopY: Float,
+        finalAlpha: Float,
+        boxRect: RectF,
+        glitchStrength: Float,
+        hueShiftDeg: Float
+    ) {
+        val typeface = CalyFontCache.resolveTypeface(config)
+        val textSizePx = config.fontSizeSp.coerceIn(14f, 180f) * unit
+        val letterSpace = config.letterSpacingEm.coerceIn(-0.15f, 0.9f)
+        val fillPrimary = shiftHue(config.textColorArgb.toInt(), hueShiftDeg)
+        val fillSecondary = shiftHue(config.gradientEndColorArgb.toInt(), hueShiftDeg)
+        val glowCol = shiftHue(config.glowColorArgb.toInt(), hueShiftDeg)
+
+        val glowPaint = scratch.glowPaint.apply {
+            this.typeface = typeface
+            this.textSize = textSizePx
+            this.letterSpacing = letterSpace
+            this.textAlign = Paint.Align.LEFT
+            clearShadowLayer()
+            shader = null
+            maskFilter = null
+        }
+        val strokePaint = scratch.strokePaint.apply {
+            this.typeface = typeface
+            this.textSize = textSizePx
+            this.letterSpacing = letterSpace
+            this.textAlign = Paint.Align.LEFT
+            clearShadowLayer()
+            shader = null
+            maskFilter = null
+        }
+        val fillPaint = scratch.fillPaint.apply {
+            this.typeface = typeface
+            this.textSize = textSizePx
+            this.letterSpacing = letterSpace
+            this.textAlign = Paint.Align.LEFT
+            clearShadowLayer()
+            maskFilter = null
+            if (config.useGradient) {
+                val rad = Math.toRadians(config.gradientAngleDeg.toDouble())
+                val dx = (cos(rad) * boxRect.width() * 0.5f).toFloat()
+                val dy = (sin(rad) * boxRect.height() * 0.5f).toFloat()
+                shader = LinearGradient(-dx, -dy, dx, dy, fillPrimary, fillSecondary, Shader.TileMode.CLAMP)
+                alpha = (255f * finalAlpha).toInt().coerceIn(0, 255)
+            } else {
+                shader = null
+                color = fillPrimary
+                alpha = (Color.alpha(fillPrimary) * finalAlpha).toInt().coerceIn(0, 255)
+            }
+            if (config.shadowEnabled) {
+                val shadowColor = Color.argb(
+                    (Color.alpha(config.shadowColorArgb.toInt()) * finalAlpha).toInt().coerceIn(0, 255),
+                    Color.red(config.shadowColorArgb.toInt()),
+                    Color.green(config.shadowColorArgb.toInt()),
+                    Color.blue(config.shadowColorArgb.toInt())
+                )
+                setShadowLayer(
+                    (config.shadowBlurDp * unit).coerceAtLeast(0.5f),
+                    config.shadowOffsetX * unit,
+                    config.shadowOffsetY * unit,
+                    shadowColor
+                )
+            }
+        }
+
+        layout.lines.forEachIndexed { idx, line ->
+            val lineW = layout.lineWidths[idx]
+            val x = alignedLineStartX(config.alignment, lineW, layout.maxLineWidth)
+            val y = startTopY + idx * layout.lineStep
+
+            if (config.glowEnabled && config.glowRadiusDp > 0.5f) {
+                val gInt = config.glowIntensity.coerceIn(0.1f, 2f)
+                glowPaint.color = glowCol
+                glowPaint.strokeWidth = (config.glowRadiusDp * 0.9f * unit).coerceAtLeast(3f)
+                glowPaint.alpha = (55f * gInt * finalAlpha).toInt().coerceIn(0, 255)
+                canvas.drawText(line, x, y, glowPaint)
+
+                glowPaint.strokeWidth = (config.glowRadiusDp * 0.4f * unit).coerceAtLeast(1.8f)
+                glowPaint.alpha = (110f * gInt * finalAlpha).toInt().coerceIn(0, 255)
+                canvas.drawText(line, x, y, glowPaint)
+            }
+
+            if (glitchStrength > 0.04f) {
+                val splitPx = glitchStrength * 11f * unit
+                strokePaint.style = Paint.Style.FILL
+                strokePaint.color = Color.argb((190f * glitchStrength * finalAlpha).toInt().coerceIn(0, 255), 0, 240, 255)
+                canvas.drawText(line, x - splitPx, y - splitPx * 0.18f, strokePaint)
+                strokePaint.color = Color.argb((190f * glitchStrength * finalAlpha).toInt().coerceIn(0, 255), 255, 30, 142)
+                canvas.drawText(line, x + splitPx, y + splitPx * 0.18f, strokePaint)
+                strokePaint.style = Paint.Style.STROKE
+            }
+
+            if (config.strokeWidthDp > 0.1f) {
+                strokePaint.strokeWidth = config.strokeWidthDp * 2f * unit
+                strokePaint.color = config.strokeColorArgb.toInt()
+                strokePaint.alpha = (Color.alpha(config.strokeColorArgb.toInt()) * finalAlpha).toInt().coerceIn(0, 255)
+                canvas.drawText(line, x, y, strokePaint)
+            }
+
+            canvas.drawText(line, x, y, fillPaint)
+        }
+    }
+
+    private fun drawSpriteWithEffects(
+        canvas: Canvas,
+        scratch: DrawScratch,
+        bitmap: Bitmap,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        alpha: Float,
+        unit: Float,
+        glitchStrength: Float,
+        softFocusAmount: Float,
+        hueShiftDeg: Float
+    ) {
+        val dst = scratch.dstRect
+        val paint = scratch.bitmapPaint
+        paint.colorFilter = if (abs(hueShiftDeg) > 1f) {
+            buildHueColorFilter(scratch.hueMatrix, hueShiftDeg)
+        } else {
+            null
+        }
+
+        if (glitchStrength > 0.04f) {
+            val splitPx = glitchStrength * 11f * unit
+            val gPaint = scratch.glitchPaint
+            gPaint.alpha = (195f * glitchStrength * alpha).toInt().coerceIn(0, 255)
+            gPaint.colorFilter = cyanFilter
+            dst.set(left - splitPx, top - splitPx * 0.18f, left + width - splitPx, top + height - splitPx * 0.18f)
+            canvas.drawBitmap(bitmap, null, dst, gPaint)
+
+            gPaint.colorFilter = magentaFilter
+            dst.set(left + splitPx, top + splitPx * 0.18f, left + width + splitPx, top + height + splitPx * 0.18f)
+            canvas.drawBitmap(bitmap, null, dst, gPaint)
+        }
+
+        if (softFocusAmount > 0.06f) {
+            val haloExpand = softFocusAmount * 7f * unit
+            paint.alpha = (alpha * softFocusAmount * 0.42f * 255f).toInt().coerceIn(0, 255)
+            dst.set(left - haloExpand, top - haloExpand * 0.4f, left + width + haloExpand, top + height + haloExpand * 0.4f)
+            canvas.drawBitmap(bitmap, null, dst, paint)
+        }
+
+        paint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+        dst.set(left, top, left + width, top + height)
+        canvas.drawBitmap(bitmap, null, dst, paint)
+    }
+
+    private fun drawBackdropIfEnabled(
+        canvas: Canvas,
+        scratch: DrawScratch,
+        config: ClipTextConfig,
+        boxRect: RectF,
+        unit: Float,
+        finalAlpha: Float
+    ) {
+        if (!config.bgEnabled) return
+        val bgPaint = scratch.bgPaint
+        bgPaint.color = config.bgColorArgb.toInt()
+        bgPaint.alpha = (Color.alpha(config.bgColorArgb.toInt()) * config.bgAlpha.coerceIn(0f, 1f) * finalAlpha).toInt().coerceIn(0, 255)
+        val radius = config.bgCornerRadiusDp * unit
+        canvas.drawRoundRect(boxRect, radius, radius, bgPaint)
+    }
+
+    private fun apply3DFlipIfNeeded(
+        canvas: Canvas,
+        scratch: DrawScratch,
+        flip3DAngleX: Float
+    ) {
+        if (abs(flip3DAngleX) <= 0.2f) return
+        val camera = scratch.camera
+        val matrix = scratch.matrix
+        camera.save()
+        camera.rotateX(flip3DAngleX)
+        camera.getMatrix(matrix)
+        camera.restore()
+        canvas.concat(matrix)
+    }
+
+    private fun drawCurvedLinesOffline(
         canvas: Canvas,
         lines: List<String>,
         config: ClipTextConfig,
         basePaint: Paint,
         unit: Float,
-        finalAlpha: Float,
         fillPrimary: Int,
         fillSecondary: Int,
         glowCol: Int,
-        boxRect: RectF,
-        animBlurRadius: Float,
-        glitchStrength: Float
+        boxRect: RectF
     ) {
         val text = lines.joinToString(" ")
         val textW = basePaint.measureText(text).coerceAtLeast(40f * unit)
@@ -649,83 +1016,40 @@ object CalyTextRenderer {
             arcPath.addArc(oval, 90f + absSweep * 0.5f, -absSweep)
         }
 
-        val drawOnArc: (Paint, Float, Float) -> Unit = { p, ox, oy ->
+        applyOfflineStyledPasses(
+            config = config,
+            basePaint = basePaint,
+            unit = unit,
+            fillPrimary = fillPrimary,
+            fillSecondary = fillSecondary,
+            glowCol = glowCol,
+            boxRect = boxRect
+        ) { p, ox, oy ->
             canvas.save()
             if (ox != 0f || oy != 0f) canvas.translate(ox, oy)
             p.textAlign = Paint.Align.CENTER
             canvas.drawTextOnPath(text, arcPath, 0f, 0f, p)
             canvas.restore()
         }
-
-        applyAllStyledPasses(
-            config = config,
-            basePaint = basePaint,
-            unit = unit,
-            alphaFactor = finalAlpha,
-            fillPrimary = fillPrimary,
-            fillSecondary = fillSecondary,
-            glowCol = glowCol,
-            boxRect = boxRect,
-            animBlurRadius = animBlurRadius,
-            glitchStrength = glitchStrength,
-            drawAction = drawOnArc
-        )
     }
 
-    private fun drawStyledSegment(
-        canvas: Canvas,
-        text: String,
-        x: Float,
-        y: Float,
+    private fun applyOfflineStyledPasses(
         config: ClipTextConfig,
         basePaint: Paint,
         unit: Float,
-        alphaFactor: Float,
         fillPrimary: Int,
         fillSecondary: Int,
         glowCol: Int,
         boxRect: RectF,
-        animBlurRadius: Float,
-        glitchStrength: Float
-    ) {
-        applyAllStyledPasses(
-            config = config,
-            basePaint = basePaint,
-            unit = unit,
-            alphaFactor = alphaFactor,
-            fillPrimary = fillPrimary,
-            fillSecondary = fillSecondary,
-            glowCol = glowCol,
-            boxRect = boxRect,
-            animBlurRadius = animBlurRadius,
-            glitchStrength = glitchStrength
-        ) { paint, ox, oy ->
-            canvas.drawText(text, x + ox, y + oy, paint)
-        }
-    }
-
-    private fun applyAllStyledPasses(
-        config: ClipTextConfig,
-        basePaint: Paint,
-        unit: Float,
-        alphaFactor: Float,
-        fillPrimary: Int,
-        fillSecondary: Int,
-        glowCol: Int,
-        boxRect: RectF,
-        animBlurRadius: Float,
-        glitchStrength: Float,
         drawAction: (Paint, Float, Float) -> Unit
     ) {
-        val clampedAlpha = alphaFactor.coerceIn(0f, 1f)
-
         if (config.glowEnabled && config.glowRadiusDp > 0.5f) {
             val outerGlow = Paint(basePaint).apply {
                 style = Paint.Style.FILL_AND_STROKE
                 strokeWidth = (config.strokeWidthDp + 2f) * unit
                 strokeJoin = Paint.Join.ROUND
                 color = glowCol
-                alpha = (165f * config.glowIntensity.coerceIn(0.1f, 2f) * clampedAlpha).toInt().coerceIn(0, 255)
+                alpha = (165f * config.glowIntensity.coerceIn(0.1f, 2f)).toInt().coerceIn(0, 255)
                 maskFilter = BlurMaskFilter((config.glowRadiusDp * unit).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
             }
             drawAction(outerGlow, 0f, 0f)
@@ -733,7 +1057,7 @@ object CalyTextRenderer {
             val innerGlow = Paint(basePaint).apply {
                 style = Paint.Style.FILL
                 color = glowCol
-                alpha = (195f * config.glowIntensity.coerceIn(0.1f, 2f) * clampedAlpha).toInt().coerceIn(0, 255)
+                alpha = (195f * config.glowIntensity.coerceIn(0.1f, 2f)).toInt().coerceIn(0, 255)
                 maskFilter = BlurMaskFilter((config.glowRadiusDp * 0.38f * unit).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
             }
             drawAction(innerGlow, 0f, 0f)
@@ -743,25 +1067,10 @@ object CalyTextRenderer {
             val shadowPaint = Paint(basePaint).apply {
                 style = Paint.Style.FILL
                 color = config.shadowColorArgb.toInt()
-                alpha = (Color.alpha(config.shadowColorArgb.toInt()) * clampedAlpha).toInt().coerceIn(0, 255)
-                val blur = (config.shadowBlurDp * unit + animBlurRadius).coerceAtLeast(0.5f)
+                val blur = (config.shadowBlurDp * unit).coerceAtLeast(0.5f)
                 maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
             }
             drawAction(shadowPaint, config.shadowOffsetX * unit, config.shadowOffsetY * unit)
-        }
-
-        if (glitchStrength > 0.04f) {
-            val splitPx = glitchStrength * 11f * unit
-            val cyanPaint = Paint(basePaint).apply {
-                style = Paint.Style.FILL
-                color = Color.argb((190f * glitchStrength * clampedAlpha).toInt().coerceIn(0, 255), 0, 240, 255)
-            }
-            val magentaPaint = Paint(basePaint).apply {
-                style = Paint.Style.FILL
-                color = Color.argb((190f * glitchStrength * clampedAlpha).toInt().coerceIn(0, 255), 255, 30, 142)
-            }
-            drawAction(cyanPaint, -splitPx, -splitPx * 0.18f)
-            drawAction(magentaPaint, splitPx, splitPx * 0.18f)
         }
 
         if (config.strokeWidthDp > 0.1f) {
@@ -771,10 +1080,6 @@ object CalyTextRenderer {
                 strokeJoin = Paint.Join.ROUND
                 strokeCap = Paint.Cap.ROUND
                 color = config.strokeColorArgb.toInt()
-                alpha = (Color.alpha(config.strokeColorArgb.toInt()) * clampedAlpha).toInt().coerceIn(0, 255)
-                if (animBlurRadius > 0.5f) {
-                    maskFilter = BlurMaskFilter(animBlurRadius, BlurMaskFilter.Blur.NORMAL)
-                }
             }
             drawAction(strokePaint, 0f, 0f)
         }
@@ -794,16 +1099,119 @@ object CalyTextRenderer {
                     fillSecondary,
                     Shader.TileMode.CLAMP
                 )
-                alpha = (255f * clampedAlpha).toInt().coerceIn(0, 255)
             } else {
                 color = fillPrimary
-                alpha = (Color.alpha(fillPrimary) * clampedAlpha).toInt().coerceIn(0, 255)
-            }
-            if (animBlurRadius > 0.5f) {
-                maskFilter = BlurMaskFilter(animBlurRadius, BlurMaskFilter.Blur.NORMAL)
             }
         }
         drawAction(fillPaint, 0f, 0f)
+    }
+
+    private fun computeEffectsPadding(config: ClipTextConfig, unit: Float): Float {
+        val glowPad = if (config.glowEnabled) config.glowRadiusDp * 1.45f * unit else 0f
+        val shadowPad = if (config.shadowEnabled) {
+            (config.shadowBlurDp * 1.3f + maxOf(abs(config.shadowOffsetX), abs(config.shadowOffsetY))) * unit
+        } else 0f
+        val strokePad = config.strokeWidthDp * 1.6f * unit
+        val curvePad = if (abs(config.curveDegrees) > 1f) config.fontSizeSp * 1.15f * unit else 0f
+        return (maxOf(glowPad, shadowPad) + strokePad + curvePad + 10f * unit).coerceIn(8f, 180f * unit)
+    }
+
+    private fun buildSpriteKey(
+        config: ClipTextConfig,
+        text: String,
+        unitBucket: Int,
+        widthBucket: Int
+    ): String = buildString(128) {
+        append(text).append('|')
+        append(config.fontStyle.ordinal).append('|')
+        append(config.customFontPath ?: "").append('|')
+        append(config.fontSizeSp.roundToInt()).append('|')
+        append(config.fontWeight).append('|')
+        append(config.italic).append('|')
+        append((config.letterSpacingEm * 100f).roundToInt()).append('|')
+        append((config.lineHeightMultiplier * 100f).roundToInt()).append('|')
+        append(config.alignment.ordinal).append('|')
+        append(config.textColorArgb).append('|')
+        append(config.useGradient).append('|')
+        append(config.gradientEndColorArgb).append('|')
+        append(config.gradientAngleDeg.roundToInt()).append('|')
+        append((config.strokeWidthDp * 10f).roundToInt()).append('|')
+        append(config.strokeColorArgb).append('|')
+        append(config.shadowEnabled).append('|')
+        append(config.shadowColorArgb).append('|')
+        append(config.shadowBlurDp.roundToInt()).append('|')
+        append(config.shadowOffsetX.roundToInt()).append('|')
+        append(config.shadowOffsetY.roundToInt()).append('|')
+        append(config.glowEnabled).append('|')
+        append(config.glowColorArgb).append('|')
+        append(config.glowRadiusDp.roundToInt()).append('|')
+        append((config.glowIntensity * 20f).roundToInt()).append('|')
+        append(config.curveDegrees.roundToInt()).append('|')
+        append(unitBucket).append('|')
+        append(widthBucket)
+    }
+
+    private fun resolveLayout(
+        config: ClipTextConfig,
+        text: String,
+        canvasWidth: Float,
+        unit: Float
+    ): CachedLayout {
+        val unitBucket = (unit * 20f).roundToInt()
+        val widthBucket = (canvasWidth / 24f).roundToInt()
+        val key = "$text|${config.fontStyle.ordinal}|${config.customFontPath}|${config.fontSizeSp.roundToInt()}|${config.fontWeight}|${config.italic}|${(config.letterSpacingEm * 100f).roundToInt()}|${(config.lineHeightMultiplier * 100f).roundToInt()}|${config.bgEnabled}|${config.bgPaddingH.roundToInt()}|${config.bgPaddingV.roundToInt()}|$unitBucket|$widthBucket"
+        layoutCache.get(key)?.let { return it }
+
+        val paint = buildBasePaint(config, unit)
+        val lines = wrapTextLines(text, paint, canvasWidth * 0.86f)
+        val lineWidths = FloatArray(lines.size) { paint.measureText(lines[it]) }
+        val maxLineW = lineWidths.maxOrNull() ?: (36f * unit)
+        val fm = paint.fontMetrics
+        val glyphHeight = fm.descent - fm.ascent
+        val lineStep = glyphHeight * config.lineHeightMultiplier.coerceIn(0.8f, 2.2f)
+        val totalTextH = (lineStep * lines.size).coerceAtLeast(glyphHeight)
+        val padH = if (config.bgEnabled) config.bgPaddingH * unit else 12f * unit
+        val padV = if (config.bgEnabled) config.bgPaddingV * unit else 8f * unit
+        val boxW = (maxLineW + padH * 2f).coerceAtLeast(48f * unit)
+        val boxH = (totalTextH + padV * 2f).coerceAtLeast(32f * unit)
+        return CachedLayout(
+            lines = lines,
+            lineWidths = lineWidths,
+            maxLineWidth = maxLineW,
+            glyphHeight = glyphHeight,
+            lineStep = lineStep,
+            ascent = fm.ascent,
+            totalTextH = totalTextH,
+            boxW = boxW,
+            boxH = boxH
+        ).also { layoutCache.put(key, it) }
+    }
+
+    private fun buildHueColorFilter(matrix: ColorMatrix, deg: Float): ColorMatrixColorFilter {
+        val rad = deg * (PI / 180.0)
+        val cosVal = cos(rad).toFloat()
+        val sinVal = sin(rad).toFloat()
+        val lumR = 0.213f
+        val lumG = 0.715f
+        val lumB = 0.072f
+        matrix.set(
+            floatArrayOf(
+                lumR + cosVal * (1f - lumR) + sinVal * (-lumR),
+                lumG + cosVal * (-lumG) + sinVal * (-lumG),
+                lumB + cosVal * (-lumB) + sinVal * (1f - lumB),
+                0f, 0f,
+                lumR + cosVal * (-lumR) + sinVal * 0.143f,
+                lumG + cosVal * (1f - lumG) + sinVal * 0.140f,
+                lumB + cosVal * (-lumB) + sinVal * (-0.283f),
+                0f, 0f,
+                lumR + cosVal * (-lumR) + sinVal * (-(1f - lumR)),
+                lumG + cosVal * (-lumG) + sinVal * lumG,
+                lumB + cosVal * (1f - lumB) + sinVal * lumB,
+                0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        return ColorMatrixColorFilter(matrix)
     }
 
     private fun buildBasePaint(config: ClipTextConfig, unit: Float): Paint =
@@ -857,7 +1265,7 @@ object CalyTextRenderer {
 
     private fun seededNoise(seed: Int): Float {
         val s = sin(seed * 12.9898 + 78.233) * 43758.5453
-        return ((s - kotlin.math.floor(s)) * 2.0 - 1.0).toFloat()
+        return ((s - floor(s)) * 2.0 - 1.0).toFloat()
     }
 
     private fun shiftHue(argb: Int, shiftDeg: Float): Int {
