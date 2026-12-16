@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -145,8 +146,6 @@ fun DesktopPreviewMonitor(
                 val stageHDp = with(density) { baseH.toDp() }
                 val primaryColor = MaterialTheme.colorScheme.primary
 
-                val timeMs = state.playheadMs
-                val allowEnd = !state.isPlaying
                 val visualTracks = remember(project.tracks) {
                     project.tracks
                         .filter { it.isVisible && (it.type == TrackType.VIDEO || it.type == TrackType.OVERLAY || it.type == TrackType.TEXT) }
@@ -158,13 +157,6 @@ fun DesktopPreviewMonitor(
                                 else -> 3
                             }
                         }
-                }
-
-                fun activeClipOnTrack(clips: List<com.caly.studio.core.model.Clip>): com.caly.studio.core.model.Clip? {
-                    return clips.firstOrNull {
-                        timeMs in it.startPositionMs until it.endPositionMs ||
-                            (allowEnd && timeMs > 0L && timeMs == it.endPositionMs)
-                    }
                 }
 
                 Box(
@@ -186,7 +178,8 @@ fun DesktopPreviewMonitor(
                                         return@detectDragGestures
                                     }
                                     controller.beginTransientEdit()
-                                    val localMs = (st.playheadMs - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
+                                    val ph = controller.livePlayheadMs.value
+                                    val localMs = (ph - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
                                     val tr = sel.evaluateTransformAt(localMs)
                                     val cx = baseW * (0.5f + tr.translationX)
                                     val cy = baseH * (0.5f + tr.translationY)
@@ -197,7 +190,7 @@ fun DesktopPreviewMonitor(
                                         boxHalfW = b.boxWidthPx * tr.scale * 0.5f
                                         boxHalfH = b.boxHeightPx * tr.scale * 0.5f
                                     } else {
-                                        val fr = st.activeVisualFrames[sel.id]
+                                        val fr = controller.liveVisualFrames.value[sel.id]
                                         val iw = (fr?.width ?: sel.width).toFloat().coerceAtLeast(1f)
                                         val ih = (fr?.height ?: sel.height).toFloat().coerceAtLeast(1f)
                                         val fit = if (tr.scaleMode == VideoScaleMode.FILL) max(baseW / iw, baseH / ih) else min(baseW / iw, baseH / ih)
@@ -251,7 +244,8 @@ fun DesktopPreviewMonitor(
                                 if (sel.kind == MediaKind.AUDIO || activeHandleMode == 0) return@detectDragGestures
                                 dragAccumX += dragAmount.x
                                 dragAccumY += dragAmount.y
-                                val localMs = (st.playheadMs - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
+                                val ph = controller.livePlayheadMs.value
+                                val localMs = (ph - sel.startPositionMs).coerceIn(0L, sel.timelineDurationMs)
                                 val curTr = sel.evaluateTransformAt(localMs)
                                 val cx = baseW * (0.5f + curTr.translationX)
                                 val cy = baseH * (0.5f + curTr.translationY)
@@ -308,7 +302,7 @@ fun DesktopPreviewMonitor(
                                 onTap = { tapPos ->
                                     val st = latestState
                                     val proj = st.activeProject ?: return@detectTapGestures
-                                    val tMs = st.playheadMs
+                                    val tMs = controller.livePlayheadMs.value
                                     val orderedTopDown = proj.tracks
                                         .filter { it.isVisible && (it.type == TrackType.TEXT || it.type == TrackType.OVERLAY || it.type == TrackType.VIDEO) }
                                         .sortedByDescending {
@@ -336,7 +330,7 @@ fun DesktopPreviewMonitor(
                                             hw = b.boxWidthPx * tf.scale * 0.5f + 12f
                                             hh = b.boxHeightPx * tf.scale * 0.5f + 12f
                                         } else {
-                                            val fr = st.activeVisualFrames[c.id]
+                                            val fr = controller.liveVisualFrames.value[c.id]
                                             val iw = (fr?.width ?: c.width).toFloat().coerceAtLeast(1f)
                                             val ih = (fr?.height ?: c.height).toFloat().coerceAtLeast(1f)
                                             val fit = if (tf.scaleMode == VideoScaleMode.FILL) max(baseW / iw, baseH / ih) else min(baseW / iw, baseH / ih)
@@ -369,103 +363,16 @@ fun DesktopPreviewMonitor(
                             )
                         }
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cw = size.width
-                        val ch = size.height
-                        drawIntoCanvas { composeCanvas ->
-                            val skCanvas = composeCanvas.skiaCanvas
-                            val layerPaint = Paint().apply { isAntiAlias = true }
-
-                            for (track in visualTracks) {
-                                val clip = activeClipOnTrack(track.clips) ?: continue
-                                val localMs = (timeMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
-
-                                if (clip.kind == MediaKind.TEXT) {
-                                    DesktopTextRenderer.drawTextClip(
-                                        canvas = skCanvas,
-                                        clip = clip,
-                                        localMs = localMs,
-                                        canvasWidth = cw,
-                                        canvasHeight = ch
-                                    )
-                                    if (clip.id == state.selectedClipId && clip.textConfig != null) {
-                                        val tr = clip.evaluateTransformAt(localMs)
-                                        val bounds = DesktopTextRenderer.measureTextBounds(clip.textConfig!!, cw, ch)
-                                        val bx = cw * (0.5f + tr.translationX)
-                                        val by = ch * (0.5f + tr.translationY)
-                                        val bw = bounds.boxWidthPx * tr.scale
-                                        val bh = bounds.boxHeightPx * tr.scale
-                                        drawSelectionGizmo(skCanvas, bx, by, bw, bh, tr.rotationDegrees, 0xFF7C4DFF.toInt())
-                                    }
-                                } else {
-                                    val frame = state.activeVisualFrames[clip.id] ?: continue
-                                    val transform = clip.evaluateTransformAt(localMs)
-                                    if (transform.opacity <= 0.005f) continue
-                                    val grade = clip.evaluateColorGradeAt(localMs)
-                                    val cf = DesktopExportEngine.buildColorGradeFilter(grade)
-
-                                    val skBitmap = frame.asSkiaBitmap()
-                                    val skImg = SkiaImage.makeFromBitmap(skBitmap)
-                                    val iw = skImg.width.toFloat().coerceAtLeast(1f)
-                                    val ih = skImg.height.toFloat().coerceAtLeast(1f)
-                                    val fitScale = if (transform.scaleMode == VideoScaleMode.FILL) {
-                                        max(cw / iw, ch / ih)
-                                    } else {
-                                        min(cw / iw, ch / ih)
-                                    }
-                                    val dw = iw * fitScale
-                                    val dh = ih * fitScale
-                                    val cx = cw * (0.5f + transform.translationX)
-                                    val cy = ch * (0.5f + transform.translationY)
-
-                                    layerPaint.alpha = (transform.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
-                                    layerPaint.colorFilter = cf
-                                    val dstRect = Rect.makeLTRB(-dw * 0.5f, -dh * 0.5f, dw * 0.5f, dh * 0.5f)
-
-                                    skCanvas.save()
-                                    skCanvas.translate(cx, cy)
-                                    skCanvas.rotate(transform.rotationDegrees)
-                                    skCanvas.scale(transform.scale, transform.scale)
-                                    skCanvas.drawImageRect(
-                                        image = skImg,
-                                        src = Rect.makeWH(iw, ih),
-                                        dst = dstRect,
-                                        paint = layerPaint
-                                    )
-                                    DesktopExportEngine.drawClipVignette(skCanvas, dstRect, grade.vignette, transform.opacity)
-                                    skCanvas.restore()
-
-                                    if (clip.id == state.selectedClipId) {
-                                        val gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else 0xFFB388FF.toInt()
-                                        drawSelectionGizmo(
-                                            skCanvas = skCanvas,
-                                            cx = cx,
-                                            cy = cy,
-                                            bw = dw * transform.scale,
-                                            bh = dh * transform.scale,
-                                            rotationDeg = transform.rotationDegrees,
-                                            accentArgb = gizmoColor
-                                        )
-                                    }
-
-                                    layerPaint.colorFilter = null
-                                    cf?.close()
-                                    skImg.close()
-                                }
-                            }
-                            layerPaint.close()
-                        }
-
-                        if (state.showSafeGuides) {
-                            val guideColor = Color.White.copy(alpha = 0.25f)
-                            drawLine(guideColor, Offset(cw / 3f, 0f), Offset(cw / 3f, ch), 1f)
-                            drawLine(guideColor, Offset(cw * 2f / 3f, 0f), Offset(cw * 2f / 3f, ch), 1f)
-                            drawLine(guideColor, Offset(0f, ch / 3f), Offset(cw, ch / 3f), 1f)
-                            drawLine(guideColor, Offset(0f, ch * 2f / 3f), Offset(cw, ch * 2f / 3f), 1f)
-                        }
-                        if (snapCenterX) drawLine(primaryColor, Offset(cw * 0.5f, 0f), Offset(cw * 0.5f, ch), 1.5f)
-                        if (snapCenterY) drawLine(primaryColor, Offset(0f, ch * 0.5f), Offset(cw, ch * 0.5f), 1.5f)
-                    }
+                    PreviewStageCanvas(
+                        visualTracks = visualTracks,
+                        selectedClipId = state.selectedClipId,
+                        isPlaying = state.isPlaying,
+                        showSafeGuides = state.showSafeGuides,
+                        snapCenterX = snapCenterX,
+                        snapCenterY = snapCenterY,
+                        primaryColor = primaryColor,
+                        controller = controller
+                    )
 
                     activeHudLabel?.let { hud ->
                         Surface(
@@ -516,21 +423,10 @@ fun DesktopPreviewMonitor(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = formatTimecodeMs(state.playheadMs),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "/ ${formatTimecodeMs(project.totalDurationMs)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    PreviewTimecodeDisplay(
+                        totalDurationMs = project.totalDurationMs,
+                        controller = controller
+                    )
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         IconButton(onClick = { controller.seekTo(0L) }, modifier = Modifier.size(34.dp)) {
@@ -627,6 +523,143 @@ fun DesktopPreviewMonitor(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PreviewTimecodeDisplay(
+    totalDurationMs: Long,
+    controller: DesktopStudioController
+) {
+    val liveMs by controller.livePlayheadMs.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = formatTimecodeMs(liveMs),
+            style = MaterialTheme.typography.labelLarge,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = "/ ${formatTimecodeMs(totalDurationMs)}",
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun PreviewStageCanvas(
+    visualTracks: List<com.caly.studio.core.model.Track>,
+    selectedClipId: String?,
+    isPlaying: Boolean,
+    showSafeGuides: Boolean,
+    snapCenterX: Boolean,
+    snapCenterY: Boolean,
+    primaryColor: Color,
+    controller: DesktopStudioController
+) {
+    val timeMs by controller.livePlayheadMs.collectAsState()
+    val liveFrames by controller.liveVisualFrames.collectAsState()
+    val allowEnd = !isPlaying
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val cw = size.width
+        val ch = size.height
+        drawIntoCanvas { composeCanvas ->
+            val skCanvas = composeCanvas.skiaCanvas
+            val layerPaint = Paint().apply { isAntiAlias = true }
+
+            for (track in visualTracks) {
+                val clip = track.clips.firstOrNull {
+                    timeMs in it.startPositionMs until it.endPositionMs ||
+                        (allowEnd && timeMs > 0L && timeMs == it.endPositionMs)
+                } ?: continue
+                val localMs = (timeMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+
+                if (clip.kind == MediaKind.TEXT) {
+                    DesktopTextRenderer.drawTextClip(
+                        canvas = skCanvas,
+                        clip = clip,
+                        localMs = localMs,
+                        canvasWidth = cw,
+                        canvasHeight = ch
+                    )
+                    if (!isPlaying && clip.id == selectedClipId && clip.textConfig != null) {
+                        val tr = clip.evaluateTransformAt(localMs)
+                        val bounds = DesktopTextRenderer.measureTextBounds(clip.textConfig!!, cw, ch)
+                        val bx = cw * (0.5f + tr.translationX)
+                        val by = ch * (0.5f + tr.translationY)
+                        val bw = bounds.boxWidthPx * tr.scale
+                        val bh = bounds.boxHeightPx * tr.scale
+                        drawSelectionGizmo(skCanvas, bx, by, bw, bh, tr.rotationDegrees, 0xFF7C4DFF.toInt())
+                    }
+                } else {
+                    val skImg = liveFrames[clip.id] ?: continue
+                    val transform = clip.evaluateTransformAt(localMs)
+                    if (transform.opacity <= 0.005f) continue
+                    val grade = clip.evaluateColorGradeAt(localMs)
+                    val cf = DesktopExportEngine.buildColorGradeFilter(grade)
+
+                    val iw = skImg.width.toFloat().coerceAtLeast(1f)
+                    val ih = skImg.height.toFloat().coerceAtLeast(1f)
+                    val fitScale = if (transform.scaleMode == VideoScaleMode.FILL) {
+                        max(cw / iw, ch / ih)
+                    } else {
+                        min(cw / iw, ch / ih)
+                    }
+                    val dw = iw * fitScale
+                    val dh = ih * fitScale
+                    val cx = cw * (0.5f + transform.translationX)
+                    val cy = ch * (0.5f + transform.translationY)
+
+                    layerPaint.alpha = (transform.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
+                    layerPaint.colorFilter = cf
+                    val dstRect = Rect.makeLTRB(-dw * 0.5f, -dh * 0.5f, dw * 0.5f, dh * 0.5f)
+
+                    skCanvas.save()
+                    skCanvas.translate(cx, cy)
+                    skCanvas.rotate(transform.rotationDegrees)
+                    skCanvas.scale(transform.scale, transform.scale)
+                    skCanvas.drawImageRect(
+                        image = skImg,
+                        src = Rect.makeWH(iw, ih),
+                        dst = dstRect,
+                        paint = layerPaint
+                    )
+                    DesktopExportEngine.drawClipVignette(skCanvas, dstRect, grade.vignette, transform.opacity)
+                    skCanvas.restore()
+
+                    if (!isPlaying && clip.id == selectedClipId) {
+                        val gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else 0xFFB388FF.toInt()
+                        drawSelectionGizmo(
+                            skCanvas = skCanvas,
+                            cx = cx,
+                            cy = cy,
+                            bw = dw * transform.scale,
+                            bh = dh * transform.scale,
+                            rotationDeg = transform.rotationDegrees,
+                            accentArgb = gizmoColor
+                        )
+                    }
+
+                    layerPaint.colorFilter = null
+                    cf?.close()
+                }
+            }
+            layerPaint.close()
+        }
+
+        if (showSafeGuides) {
+            val guideColor = Color.White.copy(alpha = 0.25f)
+            drawLine(guideColor, Offset(cw / 3f, 0f), Offset(cw / 3f, ch), 1f)
+            drawLine(guideColor, Offset(cw * 2f / 3f, 0f), Offset(cw * 2f / 3f, ch), 1f)
+            drawLine(guideColor, Offset(0f, ch / 3f), Offset(cw, ch / 3f), 1f)
+            drawLine(guideColor, Offset(0f, ch * 2f / 3f), Offset(cw, ch * 2f / 3f), 1f)
+        }
+        if (snapCenterX) drawLine(primaryColor, Offset(cw * 0.5f, 0f), Offset(cw * 0.5f, ch), 1.5f)
+        if (snapCenterY) drawLine(primaryColor, Offset(0f, ch * 0.5f), Offset(cw, ch * 0.5f), 1.5f)
     }
 }
 

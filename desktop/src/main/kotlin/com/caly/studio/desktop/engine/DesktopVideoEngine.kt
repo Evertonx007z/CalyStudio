@@ -12,13 +12,16 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.ArrayDeque
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -29,20 +32,21 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class DesktopVideoEngine {
-    private val previewMaxEdge = 960
+    private val scrubMaxEdge = 960
+    private val streamMaxEdge = 720
     private val frameBucketMs = 33L
 
     private val frameCache = Collections.synchronizedMap(
-        object : LinkedHashMap<String, ImageBitmap>(120, 0.75f, true) {
+        object : LinkedHashMap<String, ImageBitmap>(48, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-                size > 160
+                size > 64
         }
     )
 
     private val skiaImageCache = Collections.synchronizedMap(
         object : LinkedHashMap<String, SkiaImage>(48, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SkiaImage>?): Boolean =
-                size > 64
+                size > 72
         }
     )
 
@@ -53,17 +57,7 @@ class DesktopVideoEngine {
         }
     )
 
-    @Volatile
-    private var activeStreamPath: String? = null
-    @Volatile
-    private var activeStreamW: Int = 0
-    @Volatile
-    private var activeStreamH: Int = 0
-    @Volatile
-    private var activeStreamFps: Int = 30
-    @Volatile
-    private var activeStreamNextMs: Long = -1L
-    private var activeStreamProc: Process? = null
+    private val activeStreams = ConcurrentHashMap<String, AsyncVideoStreamDecoder>()
     private val streamLock = Any()
 
     @Volatile
@@ -116,132 +110,157 @@ class DesktopVideoEngine {
         audioPcmCache.remove(path)
     }
 
+    fun prepareStreamForPlayback(clip: Clip, timelineMs: Long, fps: Int = 30) {
+        if (clip.kind != MediaKind.VIDEO) return
+        val localMs = (timelineMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val sourceMs = (clip.trimStartMs + (localMs * clip.speed).toLong())
+            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
+        val path = DesktopMediaProbe.resolveLocalFile(clip.mediaUri).absolutePath
+        val (targetW, targetH) = computePreviewSize(clip.width, clip.height, streamMaxEdge)
+        val streamFps = fps.coerceIn(24, 30)
+        val speed = clip.speed.coerceIn(0.25f, 4f)
+        val decoder = getOrStartStreamDecoder(clip.id, path, sourceMs, targetW, targetH, streamFps, speed)
+        decoder?.waitForFirstFrame(140L)
+    }
+
     suspend fun decodeClipFrame(
         clip: Clip,
         timelineMs: Long,
         streamingPlayback: Boolean,
         fps: Int = 30
-    ): ImageBitmap? = withContext(Dispatchers.IO) {
+    ): ImageBitmap? {
         if (clip.kind == MediaKind.IMAGE) {
-            return@withContext getCachedImageBitmap(resolveEffectiveImagePath(clip))
+            return withContext(Dispatchers.IO) { getCachedImageBitmap(resolveEffectiveImagePath(clip)) }
         }
-        if (clip.kind != MediaKind.VIDEO) return@withContext null
+        val skia = decodeClipSkiaImage(clip, timelineMs, streamingPlayback, fps) ?: return null
+        return runCatching { skia.toComposeImageBitmap() }.getOrNull()
+    }
+
+    suspend fun decodeClipSkiaImage(
+        clip: Clip,
+        timelineMs: Long,
+        streamingPlayback: Boolean,
+        fps: Int = 30
+    ): SkiaImage? {
+        if (clip.kind == MediaKind.IMAGE) {
+            return withContext(Dispatchers.IO) { getCachedSkiaImage(resolveEffectiveImagePath(clip)) }
+        }
+        if (clip.kind != MediaKind.VIDEO) return null
 
         val localMs = (timelineMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         val sourceMs = (clip.trimStartMs + (localMs * clip.speed).toLong())
             .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
-        val bucketMs = (sourceMs / frameBucketMs) * frameBucketMs
         val path = DesktopMediaProbe.resolveLocalFile(clip.mediaUri).absolutePath
+
+        if (streamingPlayback) {
+            val (targetW, targetH) = computePreviewSize(clip.width, clip.height, streamMaxEdge)
+            val streamFps = fps.coerceIn(24, 30)
+            val speed = clip.speed.coerceIn(0.25f, 4f)
+            val decoder = getOrStartStreamDecoder(clip.id, path, sourceMs, targetW, targetH, streamFps, speed)
+            val streamed = decoder?.pollFrameFor(sourceMs)
+            if (streamed != null) return streamed
+            return skiaImageCache["vid:$path:${(sourceMs / frameBucketMs) * frameBucketMs}"]
+        }
+
+        val bucketMs = (sourceMs / frameBucketMs) * frameBucketMs
         val cacheKey = "vid:$path:$bucketMs"
-        frameCache[cacheKey]?.let { return@withContext it }
+        skiaImageCache[cacheKey]?.let { return it }
 
-        val srcW = clip.width.coerceAtLeast(160)
-        val srcH = clip.height.coerceAtLeast(160)
-        val longest = max(srcW, srcH)
-        val scale = min(1f, previewMaxEdge.toFloat() / longest.toFloat())
-        val targetW = ((srcW * scale).roundToInt().coerceAtLeast(128) / 2) * 2
-        val targetH = ((srcH * scale).roundToInt().coerceAtLeast(128) / 2) * 2
-
-        val frame = if (streamingPlayback && clip.speed in 0.95f..1.05f) {
-            readStreamedFrame(path, sourceMs, targetW, targetH, fps.coerceIn(15, 60))
-        } else {
-            stopVideoStream()
-            decodeSingleFrameBgra(path, sourceMs, targetW, targetH)
-                ?: if (sourceMs > 0L) decodeSingleFrameBgra(path, 0L, targetW, targetH) else null
+        return withContext(Dispatchers.IO) {
+            skiaImageCache[cacheKey]?.let { return@withContext it }
+            val (targetW, targetH) = computePreviewSize(clip.width, clip.height, scrubMaxEdge)
+            val decoded = decodeSingleFrameSkia(path, sourceMs, targetW, targetH)
+                ?: if (sourceMs > 0L) decodeSingleFrameSkia(path, 0L, targetW, targetH) else null
+            if (decoded != null) {
+                skiaImageCache[cacheKey] = decoded
+            }
+            decoded
         }
-        if (frame != null) {
-            frameCache[cacheKey] = frame
-        }
-        frame
     }
 
-    private fun readStreamedFrame(
+    private fun computePreviewSize(rawW: Int, rawH: Int, maxEdge: Int): Pair<Int, Int> {
+        val srcW = rawW.coerceAtLeast(160)
+        val srcH = rawH.coerceAtLeast(160)
+        val longest = max(srcW, srcH)
+        val scale = min(1f, maxEdge.toFloat() / longest.toFloat())
+        val targetW = ((srcW * scale).roundToInt().coerceAtLeast(128) / 2) * 2
+        val targetH = ((srcH * scale).roundToInt().coerceAtLeast(128) / 2) * 2
+        return targetW to targetH
+    }
+
+    private fun getOrStartStreamDecoder(
+        clipId: String,
         path: String,
         sourceMs: Long,
         w: Int,
         h: Int,
-        fps: Int
-    ): ImageBitmap? = synchronized(streamLock) {
-        val ffmpeg = DesktopHardwareDetector.detect().ffmpegPath ?: return null
-        val stepMs = (1000L / fps.coerceAtLeast(15)).coerceAtLeast(16L)
-        val needsRestart = activeStreamProc == null ||
-            activeStreamPath != path ||
-            activeStreamW != w ||
-            activeStreamH != h ||
-            activeStreamFps != fps ||
-            sourceMs < activeStreamNextMs - stepMs ||
-            sourceMs > activeStreamNextMs + stepMs * 8
-
-        if (needsRestart) {
-            stopVideoStreamLocked()
-            val secStr = String.format(Locale.US, "%.3f", sourceMs / 1000.0)
-            val proc = runCatching {
-                ProcessBuilder(
-                    ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
-                    "-ss", secStr,
-                    "-i", path,
-                    "-vf", "scale=$w:$h,fps=$fps",
-                    "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"
-                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-            }.getOrNull() ?: return null
-            activeStreamProc = proc
-            activeStreamPath = path
-            activeStreamW = w
-            activeStreamH = h
-            activeStreamFps = fps
-            activeStreamNextMs = sourceMs
+        fps: Int,
+        speed: Float
+    ): AsyncVideoStreamDecoder? {
+        val existing = activeStreams[clipId]
+        if (existing != null && existing.matches(path, w, h, fps, speed, sourceMs)) {
+            return existing
         }
-
-        val proc = activeStreamProc ?: return null
-        val frameBytes = w * h * 4
-        val buf = ByteArray(frameBytes)
-        val input = proc.inputStream
-        var latestValid = false
-        val framesToRead = (((sourceMs - activeStreamNextMs) / stepMs).toInt() + 1).coerceIn(1, 6)
-        repeat(framesToRead) {
-            if (!readFully(input, buf)) {
-                stopVideoStreamLocked()
-                return if (latestValid) bgraToComposeBitmap(buf, w, h) else null
+        return synchronized(streamLock) {
+            val again = activeStreams[clipId]
+            if (again != null && again.matches(path, w, h, fps, speed, sourceMs)) {
+                return@synchronized again
             }
-            latestValid = true
-            activeStreamNextMs += stepMs
+            again?.close()
+            val ffmpeg = DesktopHardwareDetector.detect().ffmpegPath ?: return@synchronized null
+            val created = AsyncVideoStreamDecoder(
+                ffmpeg = ffmpeg,
+                path = path,
+                startSourceMs = sourceMs,
+                width = w,
+                height = h,
+                fps = fps,
+                speed = speed
+            )
+            activeStreams[clipId] = created
+            created
         }
-        if (latestValid) bgraToComposeBitmap(buf, w, h) else null
     }
 
-    private fun decodeSingleFrameBgra(path: String, sourceMs: Long, w: Int, h: Int): ImageBitmap? {
+    fun retainActiveStreams(activeClipIds: Set<String>) {
+        if (activeStreams.isEmpty()) return
+        val toRemove = activeStreams.keys.filter { it !in activeClipIds }
+        if (toRemove.isEmpty()) return
+        synchronized(streamLock) {
+            toRemove.forEach { id ->
+                activeStreams.remove(id)?.close()
+            }
+        }
+    }
+
+    private fun decodeSingleFrameSkia(path: String, sourceMs: Long, w: Int, h: Int): SkiaImage? {
         val ffmpeg = DesktopHardwareDetector.detect().ffmpegPath ?: return null
         val secStr = String.format(Locale.US, "%.3f", sourceMs / 1000.0)
         return runCatching {
             val proc = ProcessBuilder(
                 ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
+                "-flags2", "fast",
                 "-ss", secStr,
                 "-i", path,
                 "-frames:v", "1",
-                "-vf", "scale=$w:$h",
+                "-vf", "scale=$w:$h:flags=fast_bilinear",
                 "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"
             ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val frameBytes = w * h * 4
             val buf = ByteArray(frameBytes)
-            val ok = readFully(proc.inputStream, buf)
+            val ok = readFully(BufferedInputStream(proc.inputStream, 256 * 1024), buf)
             proc.destroyForcibly()
-            if (ok) bgraToComposeBitmap(buf, w, h) else null
+            if (ok) bgraToSkiaImage(buf, w, h) else null
         }.onFailure {
-            DesktopMediaProbe.logDiag("decodeSingleFrameBgra failed ($path): ${it.message}")
+            DesktopMediaProbe.logDiag("decodeSingleFrameSkia failed ($path): ${it.message}")
         }.getOrNull()
     }
 
     fun stopVideoStream() {
         synchronized(streamLock) {
-            stopVideoStreamLocked()
+            activeStreams.values.forEach { it.close() }
+            activeStreams.clear()
         }
-    }
-
-    private fun stopVideoStreamLocked() {
-        runCatching { activeStreamProc?.destroyForcibly() }
-        activeStreamProc = null
-        activeStreamPath = null
-        activeStreamNextMs = -1L
     }
 
     fun startAudioPlayback(
@@ -405,8 +424,159 @@ class DesktopVideoEngine {
         return true
     }
 
-    private fun bgraToComposeBitmap(bgra: ByteArray, w: Int, h: Int): ImageBitmap {
+    private fun bgraToSkiaImage(bgra: ByteArray, w: Int, h: Int): SkiaImage {
         val info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL)
-        return SkiaImage.makeRaster(info, bgra, w * 4).toComposeImageBitmap()
+        return SkiaImage.makeRaster(info, bgra, w * 4)
+    }
+
+    private class AsyncVideoStreamDecoder(
+        ffmpeg: String,
+        private val path: String,
+        private val startSourceMs: Long,
+        private val width: Int,
+        private val height: Int,
+        private val fps: Int,
+        private val speed: Float
+    ) {
+        private data class QueuedFrame(val sourceMs: Long, val image: SkiaImage)
+
+        private val lock = Object()
+        private val queue = ArrayDeque<QueuedFrame>()
+        private val maxBufferFrames = 14
+        private val stepMs = (1000.0 / fps.coerceAtLeast(15)).coerceAtLeast(16.0)
+        private val sourceStepMs = stepMs * speed.toDouble()
+
+        @Volatile
+        private var closed = false
+        @Volatile
+        private var lastProducedMs = startSourceMs
+        @Volatile
+        private var lastPolledFrame: SkiaImage? = null
+
+        private var proc: Process? = null
+        private val readerThread: Thread
+
+        init {
+            val secStr = String.format(Locale.US, "%.3f", startSourceMs / 1000.0)
+            val vf = if (speed in 0.98f..1.02f) {
+                "scale=$width:$height:flags=fast_bilinear,fps=$fps"
+            } else {
+                val ptsFactor = String.format(Locale.US, "%.4f", 1.0 / speed.coerceIn(0.25f, 4f))
+                "setpts=$ptsFactor*PTS,scale=$width:$height:flags=fast_bilinear,fps=$fps"
+            }
+            val startedProc = runCatching {
+                ProcessBuilder(
+                    ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
+                    "-flags2", "fast",
+                    "-threads", "4",
+                    "-ss", secStr,
+                    "-i", path,
+                    "-vf", vf,
+                    "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            }.getOrNull()
+            proc = startedProc
+
+            readerThread = thread(isDaemon = true, name = "CalyVideoDecoder") {
+                val p = startedProc ?: return@thread
+                val frameBytes = width * height * 4
+                val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL)
+                val input = BufferedInputStream(p.inputStream, 512 * 1024)
+                val buf = ByteArray(frameBytes)
+                var frameIdx = 0L
+                try {
+                    while (!closed) {
+                        synchronized(lock) {
+                            while (!closed && queue.size >= maxBufferFrames) {
+                                lock.wait(25L)
+                            }
+                        }
+                        if (closed) break
+                        var off = 0
+                        while (off < frameBytes) {
+                            val r = input.read(buf, off, frameBytes - off)
+                            if (r <= 0) {
+                                closed = true
+                                break
+                            }
+                            off += r
+                        }
+                        if (closed || off < frameBytes) break
+                        val img = SkiaImage.makeRaster(info, buf.copyOf(), width * 4)
+                        val ptsMs = startSourceMs + (frameIdx * sourceStepMs).toLong()
+                        frameIdx++
+                        synchronized(lock) {
+                            if (closed) {
+                                runCatching { img.close() }
+                            } else {
+                                queue.addLast(QueuedFrame(ptsMs, img))
+                                lastProducedMs = ptsMs
+                                lock.notifyAll()
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { p.destroyForcibly() }
+                    synchronized(lock) { lock.notifyAll() }
+                }
+            }
+        }
+
+        fun matches(p: String, w: Int, h: Int, f: Int, sp: Float, requestedMs: Long): Boolean {
+            if (closed && queue.isEmpty()) return false
+            if (path != p || width != w || height != h || fps != f) return false
+            if (kotlin.math.abs(speed - sp) > 0.02f) return false
+            if (requestedMs < startSourceMs - 120L) return false
+            if (requestedMs > lastProducedMs + 2600L) return false
+            return true
+        }
+
+        fun waitForFirstFrame(timeoutMs: Long) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            synchronized(lock) {
+                while (!closed && queue.isEmpty() && lastPolledFrame == null) {
+                    val rem = deadline - System.currentTimeMillis()
+                    if (rem <= 0L) break
+                    lock.wait(rem)
+                }
+            }
+        }
+
+        fun pollFrameFor(requestedSourceMs: Long): SkiaImage? {
+            synchronized(lock) {
+                var picked: QueuedFrame? = null
+                while (queue.isNotEmpty()) {
+                    val head = queue.peekFirst()
+                    if (head.sourceMs <= requestedSourceMs + (sourceStepMs * 0.6).toLong()) {
+                        picked = queue.removeFirst()
+                    } else {
+                        break
+                    }
+                }
+                if (picked != null) {
+                    lastPolledFrame = picked.image
+                    lock.notifyAll()
+                    return picked.image
+                }
+                if (lastPolledFrame == null && queue.isNotEmpty()) {
+                    val first = queue.removeFirst()
+                    lastPolledFrame = first.image
+                    lock.notifyAll()
+                    return first.image
+                }
+                return lastPolledFrame
+            }
+        }
+
+        fun close() {
+            closed = true
+            runCatching { proc?.destroyForcibly() }
+            synchronized(lock) {
+                queue.clear()
+                lock.notifyAll()
+            }
+            runCatching { readerThread.interrupt() }
+        }
     }
 }

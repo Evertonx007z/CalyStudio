@@ -1,6 +1,7 @@
 package com.caly.studio.desktop.state
 
 import androidx.compose.ui.graphics.ImageBitmap
+import org.jetbrains.skia.Image as SkiaImage
 import com.caly.studio.core.model.AnimatableProperty
 import com.caly.studio.core.model.AspectRatio
 import com.caly.studio.core.model.AudioEqPreset
@@ -163,6 +164,12 @@ class DesktopStudioController {
     )
     val state: StateFlow<DesktopStudioState> = _state.asStateFlow()
 
+    private val _livePlayheadMs = MutableStateFlow(0L)
+    val livePlayheadMs: StateFlow<Long> = _livePlayheadMs.asStateFlow()
+
+    private val _liveVisualFrames = MutableStateFlow<Map<String, SkiaImage>>(emptyMap())
+    val liveVisualFrames: StateFlow<Map<String, SkiaImage>> = _liveVisualFrames.asStateFlow()
+
     private val historyLock = Any()
     private var transientSnapshot: CalyProject? = null
 
@@ -257,6 +264,8 @@ class DesktopStudioController {
         stopPlayback()
         val h = TimelineHistory(project).also { history = it }
         val firstClip = project.tracks.firstOrNull()?.clips?.firstOrNull()
+        _livePlayheadMs.value = 0L
+        _liveVisualFrames.value = emptyMap()
         _state.update {
             it.copy(
                 activeProject = project,
@@ -575,7 +584,7 @@ class DesktopStudioController {
     fun splitSelectedAtPlayhead() {
         val project = _state.value.activeProject ?: return
         val clipId = _state.value.selectedClipId ?: findClipUnderPlayhead()?.id ?: return
-        val pos = _state.value.playheadMs
+        val pos = _livePlayheadMs.value
         val track = project.tracks.firstOrNull { t -> t.clips.any { it.id == clipId } }
         val beforeIds = project.tracks.flatMap { it.clips }.map { it.id }.toSet()
         mutateProject { TimelineEngine.splitClip(it, clipId, pos) }
@@ -873,7 +882,7 @@ class DesktopStudioController {
 
     fun toggleKeyframeAtPlayhead(properties: Set<AnimatableProperty>) {
         val clip = _state.value.selectedClip ?: return
-        val localMs = (_state.value.playheadMs - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
+        val localMs = (_livePlayheadMs.value - clip.startPositionMs).coerceIn(0L, clip.timelineDurationMs)
         mutateProject { TimelineEngine.toggleKeyframesAt(it, clip.id, localMs, properties) }
     }
 
@@ -927,6 +936,7 @@ class DesktopStudioController {
         if (_state.value.isPlaying) {
             stopPlayback()
         }
+        _livePlayheadMs.value = clamped
         _state.update { it.copy(playheadMs = clamped) }
         refreshPreviewFrames(clamped, streaming = false)
     }
@@ -934,7 +944,7 @@ class DesktopStudioController {
     fun stepFrames(deltaFrames: Int) {
         val fps = (_state.value.activeProject?.frameRate ?: 30).coerceIn(15, 60)
         val stepMs = (1000L / fps) * deltaFrames
-        seekTo(_state.value.playheadMs + stepMs)
+        seekTo(_livePlayheadMs.value + stepMs)
     }
 
     fun togglePlayback() {
@@ -946,33 +956,56 @@ class DesktopStudioController {
         val total = project.totalDurationMs
         if (total <= 0L) return
 
-        val startPos = if (_state.value.playheadMs >= total - 40L) 0L else _state.value.playheadMs
+        val curPos = _livePlayheadMs.value
+        val startPos = if (curPos >= total - 40L) 0L else curPos
+        _livePlayheadMs.value = startPos
         _state.update { it.copy(isPlaying = true, playheadMs = startPos) }
 
         val fps = project.frameRate.coerceIn(24, 60)
-        val startWall = System.nanoTime()
-
-        videoEngine.startAudioPlayback(
-            projectProvider = { _state.value.activeProject ?: project },
-            playheadMsProvider = { _state.value.playheadMs }
-        )
+        val renderFps = fps.coerceIn(24, 30)
 
         playbackJob?.cancel()
         playbackJob = scope.launch {
-            val framePeriodMs = (1000L / fps).coerceAtLeast(16L)
+            withContext(Dispatchers.IO) {
+                val activeAtStart = project.tracks
+                    .filter { it.isVisible && (it.type == TrackType.VIDEO || it.type == TrackType.OVERLAY) }
+                    .mapNotNull { t -> t.clips.firstOrNull { startPos in it.startPositionMs until it.endPositionMs } }
+                activeAtStart.forEach { clip ->
+                    if (clip.kind == MediaKind.VIDEO) {
+                        videoEngine.prepareStreamForPlayback(clip, startPos, renderFps)
+                    }
+                }
+            }
+            if (!isActive || !_state.value.isPlaying) return@launch
+
+            val startWall = System.nanoTime()
+            videoEngine.startAudioPlayback(
+                projectProvider = { _state.value.activeProject ?: project },
+                playheadMsProvider = { _livePlayheadMs.value }
+            )
+
+            val framePeriodNs = 1_000_000_000L / renderFps.toLong()
+            var tick = 0L
             while (isActive && _state.value.isPlaying) {
                 val elapsedMs = (System.nanoTime() - startWall) / 1_000_000L
                 val nextPos = startPos + elapsedMs
                 val activeDur = _state.value.activeProject?.totalDurationMs ?: total
                 if (nextPos >= activeDur) {
-                    _state.update { it.copy(playheadMs = activeDur, isPlaying = false) }
+                    _livePlayheadMs.value = activeDur
                     videoEngine.stopAudioPlayback()
                     videoEngine.stopVideoStream()
+                    _state.update { it.copy(playheadMs = activeDur, isPlaying = false) }
+                    decodeFramesSync(activeDur, streaming = false)
                     break
                 }
-                _state.update { it.copy(playheadMs = nextPos) }
+                _livePlayheadMs.value = nextPos
                 decodeFramesSync(nextPos, streaming = true)
-                delay(framePeriodMs)
+                tick++
+                val nextTargetNs = startWall + tick * framePeriodNs
+                val waitMs = (nextTargetNs - System.nanoTime()) / 1_000_000L
+                if (waitMs > 1L) {
+                    delay(waitMs)
+                }
             }
         }
     }
@@ -982,7 +1015,8 @@ class DesktopStudioController {
         playbackJob = null
         videoEngine.stopAudioPlayback()
         videoEngine.stopVideoStream()
-        _state.update { it.copy(isPlaying = false) }
+        val finalPos = _livePlayheadMs.value
+        _state.update { it.copy(isPlaying = false, playheadMs = finalPos) }
     }
 
     fun selectVoiceAiModel(model: VoiceEnhanceModel) {
@@ -1356,15 +1390,19 @@ class DesktopStudioController {
                 }
             }
 
-        val frames = HashMap<String, ImageBitmap>()
+        if (streaming) {
+            videoEngine.retainActiveStreams(activeClips.filter { it.kind == MediaKind.VIDEO }.map { it.id }.toSet())
+        }
+
+        val frames = HashMap<String, SkiaImage>(activeClips.size)
         for (clip in activeClips) {
             val queryMs = if (timeMs >= clip.endPositionMs) (clip.endPositionMs - 1L).coerceAtLeast(clip.startPositionMs) else timeMs
-            val bmp = videoEngine.decodeClipFrame(clip, queryMs, streamingPlayback = streaming, fps = project.frameRate)
-            if (bmp != null) {
-                frames[clip.id] = bmp
+            val img = videoEngine.decodeClipSkiaImage(clip, queryMs, streamingPlayback = streaming, fps = project.frameRate)
+            if (img != null) {
+                frames[clip.id] = img
             }
         }
-        _state.update { it.copy(activeVisualFrames = frames) }
+        _liveVisualFrames.value = frames
     }
 
     private fun rebuildProjectAssets(project: CalyProject) {
@@ -1388,13 +1426,14 @@ class DesktopStudioController {
                 if (peaks.isNotEmpty()) {
                     _state.update { it.copy(clipWaveforms = it.clipWaveforms + (clip.id to peaks)) }
                 }
+                videoEngine.getOrDecodeAudioPcm48kMono(videoEngine.resolveEffectiveAudioPath(clip))
             }
         }
     }
 
     private fun findClipUnderPlayhead(): Clip? {
         val project = _state.value.activeProject ?: return null
-        val pos = _state.value.playheadMs
+        val pos = _livePlayheadMs.value
         return project.tracks.asSequence()
             .flatMap { it.clips.asSequence() }
             .firstOrNull { pos in (it.startPositionMs + 150L)..(it.endPositionMs - 150L) }

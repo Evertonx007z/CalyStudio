@@ -72,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -172,21 +173,6 @@ fun DesktopTimelinePanel(
     val trackSpacingPx = with(density) { trackSpacing.toPx() }
     val trackStridePx = trackHeightPx + trackSpacingPx
     val totalTracksHeightDp = (trackHeight + trackSpacing) * project.tracks.size + 12.dp
-
-    LaunchedEffect(state.playheadMs, state.isPlaying, pps) {
-        if (state.isPlaying) {
-            val playheadX = ((state.playheadMs / 1000f) * pps).roundToInt()
-            val viewportW = hScroll.viewportSize
-            if (viewportW > 0) {
-                val rightBound = hScroll.value + viewportW - 96
-                if (playheadX > rightBound) {
-                    hScroll.scrollTo((playheadX - viewportW / 4).coerceAtLeast(0))
-                } else if (playheadX < hScroll.value) {
-                    hScroll.scrollTo((playheadX - 64).coerceAtLeast(0))
-                }
-            }
-        }
-    }
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
@@ -494,26 +480,13 @@ fun DesktopTimelinePanel(
                         }
                     }
 
-                    val playheadPx = ((state.playheadMs / 1000f) * pps) - hScroll.value
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (playheadPx in -20f..(size.width + 20f)) {
-                            drawLine(
-                                color = primaryColor,
-                                start = Offset(playheadPx, 12f),
-                                end = Offset(playheadPx, size.height),
-                                strokeWidth = 2.4f
-                            )
-                            val head = Path().apply {
-                                moveTo(playheadPx - 7f, 2f)
-                                lineTo(playheadPx + 7f, 2f)
-                                lineTo(playheadPx + 7f, 12f)
-                                lineTo(playheadPx, 20f)
-                                lineTo(playheadPx - 7f, 12f)
-                                close()
-                            }
-                            drawPath(head, color = primaryColor)
-                        }
-                    }
+                    TimelinePlayheadOverlay(
+                        isPlaying = state.isPlaying,
+                        pps = pps,
+                        hScroll = hScroll,
+                        primaryColor = primaryColor,
+                        controller = controller
+                    )
                 }
             }
         }
@@ -569,6 +542,51 @@ fun DesktopTimelinePanel(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun TimelinePlayheadOverlay(
+    isPlaying: Boolean,
+    pps: Float,
+    hScroll: androidx.compose.foundation.ScrollState,
+    primaryColor: Color,
+    controller: DesktopStudioController
+) {
+    val livePlayheadMs by controller.livePlayheadMs.collectAsState()
+    LaunchedEffect(livePlayheadMs, isPlaying, pps) {
+        if (isPlaying) {
+            val playheadX = ((livePlayheadMs / 1000f) * pps).roundToInt()
+            val viewportW = hScroll.viewportSize
+            if (viewportW > 0) {
+                val rightBound = hScroll.value + viewportW - 96
+                if (playheadX > rightBound) {
+                    hScroll.scrollTo((playheadX - viewportW / 4).coerceAtLeast(0))
+                } else if (playheadX < hScroll.value) {
+                    hScroll.scrollTo((playheadX - 64).coerceAtLeast(0))
+                }
+            }
+        }
+    }
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val playheadPx = ((livePlayheadMs / 1000f) * pps) - hScroll.value
+        if (playheadPx in -20f..(size.width + 20f)) {
+            drawLine(
+                color = primaryColor,
+                start = Offset(playheadPx, 12f),
+                end = Offset(playheadPx, size.height),
+                strokeWidth = 2.4f
+            )
+            val head = Path().apply {
+                moveTo(playheadPx - 7f, 2f)
+                lineTo(playheadPx + 7f, 2f)
+                lineTo(playheadPx + 7f, 12f)
+                lineTo(playheadPx, 20f)
+                lineTo(playheadPx - 7f, 12f)
+                close()
+            }
+            drawPath(head, color = primaryColor)
+        }
     }
 }
 

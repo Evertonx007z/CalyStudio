@@ -112,6 +112,18 @@ class DesktopNativeSmokeTest {
             assertNotNull("Expected decoded video frame", decoded)
             assertTrue(decoded!!.width > 0 && decoded.height > 0)
 
+            videoEngine.prepareStreamForPlayback(clip, 0L, fps = 30)
+            var streamedHits = 0
+            val streamStartNs = System.nanoTime()
+            for (step in 0 until 20) {
+                val img = videoEngine.decodeClipSkiaImage(clip, step * 33L, streamingPlayback = true, fps = 30)
+                if (img != null) streamedHits++
+            }
+            val streamElapsedMs = (System.nanoTime() - streamStartNs) / 1_000_000L
+            assertTrue("Expected at least 18 streamed frames, got $streamedHits", streamedHits >= 18)
+            assertTrue("Expected non-blocking streamed polling (< 500ms for 20 frames), took ${streamElapsedMs}ms", streamElapsedMs < 500L)
+            videoEngine.stopVideoStream()
+
             val now = System.currentTimeMillis()
             val project = CalyProject(
                 id = "proj_smoke",
