@@ -218,6 +218,24 @@ enum class AudioEqPreset(
 }
 
 @Serializable
+enum class VoiceEnhanceModel(
+    val label: String,
+    val sizeMb: Float,
+    val minRecommendedRamMb: Long
+) {
+    STUDIO_FAST("Estúdio IA", 0.72f, 2048L),
+    ULTRA_48K("Ultra 48 kHz", 94.3f, 6144L)
+}
+
+@Serializable
+enum class VoiceEnhancePreset(val label: String) {
+    PODCAST_STUDIO("Podcast"),
+    NATURAL_VOICE("Natural"),
+    EXTREME_CLEAN("Anti-Ruído"),
+    GAMEPLAY_MIC("Gameplay")
+}
+
+@Serializable
 data class ClipAudioConfig(
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
@@ -228,7 +246,13 @@ data class ClipAudioConfig(
     val trebleDb: Float = 0f,
     val pan: Float = 0f,
     val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
-    val beatMarkersMs: List<Long> = emptyList()
+    val beatMarkersMs: List<Long> = emptyList(),
+    val voiceEnhanceEnabled: Boolean = false,
+    val voiceEnhanceModel: VoiceEnhanceModel = VoiceEnhanceModel.STUDIO_FAST,
+    val voiceEnhancePreset: VoiceEnhancePreset = VoiceEnhancePreset.PODCAST_STUDIO,
+    val voiceEnhanceStrength: Float = 0.88f,
+    val voiceEnhanceBypassCompare: Boolean = false,
+    val enhancedAudioPath: String? = null
 ) {
     val pitchFactor: Float
         get() = Math.pow(2.0, (pitchSemitones.coerceIn(-12f, 12f) / 12.0)).toFloat()

@@ -40,6 +40,60 @@ object CalyNativeEngine {
         return LongArray(0)
     }
 
+    fun gtcrnExtractSpec(inFrame512: FloatArray, outSpec514: FloatArray) {
+        if (isLoaded) {
+            nativeGtcrnExtractSpec(inFrame512, outSpec514)
+        }
+    }
+
+    fun gtcrnSynthesize(enhSpec514: FloatArray, outFrame512: FloatArray) {
+        if (isLoaded) {
+            nativeGtcrnSynthesize(enhSpec514, outFrame512)
+        }
+    }
+
+    fun mossComputeChunk(
+        chunkSamples: FloatArray,
+        numFrames: Int,
+        outFbanks: FloatArray,
+        outStftReal: FloatArray,
+        outStftImag: FloatArray
+    ) {
+        if (isLoaded) {
+            nativeMossComputeChunk(chunkSamples, numFrames, outFbanks, outStftReal, outStftImag)
+        }
+    }
+
+    fun mossSynthesizeChunk(
+        stftReal: FloatArray,
+        stftImag: FloatArray,
+        mask: FloatArray,
+        numFrames: Int,
+        outSampleCount: Int
+    ): FloatArray {
+        if (isLoaded) {
+            return nativeMossSynthesizeChunk(stftReal, stftImag, mask, numFrames, outSampleCount)
+        }
+        return FloatArray(outSampleCount)
+    }
+
+    fun applyBroadcastVoiceChain(
+        dryPcm: FloatArray,
+        wetPcm: FloatArray,
+        sampleRate: Int,
+        presetOrdinal: Int,
+        strength: Float
+    ): ShortArray {
+        if (isLoaded) {
+            return nativeApplyBroadcastVoiceChain(dryPcm, wetPcm, sampleRate, presetOrdinal, strength)
+        }
+        val n = min(dryPcm.size, wetPcm.size)
+        return ShortArray(n) { i ->
+            val v = (dryPcm[i] * (1f - strength) + wetPcm[i] * strength).coerceIn(-0.99f, 0.99f)
+            (v * 32767f).toInt().toShort()
+        }
+    }
+
     private fun fallbackWaveformPeaks(pcmSamples: ShortArray, bucketCount: Int): FloatArray {
         val out = FloatArray(bucketCount)
         val step = pcmSamples.size.toDouble() / bucketCount.toDouble()
@@ -69,4 +123,27 @@ object CalyNativeEngine {
     private external fun nativeVersion(): String
     private external fun nativeComputeWaveformPeaks(pcmSamples: ShortArray, bucketCount: Int): FloatArray
     private external fun nativeDetectBeatsMs(peaks: FloatArray, bucketDurationMs: Float, sensitivity: Float): LongArray
+    private external fun nativeGtcrnExtractSpec(inFrame512: FloatArray, outSpec514: FloatArray)
+    private external fun nativeGtcrnSynthesize(enhSpec514: FloatArray, outFrame512: FloatArray)
+    private external fun nativeMossComputeChunk(
+        chunkSamples: FloatArray,
+        numFrames: Int,
+        outFbanks: FloatArray,
+        outStftReal: FloatArray,
+        outStftImag: FloatArray
+    )
+    private external fun nativeMossSynthesizeChunk(
+        stftReal: FloatArray,
+        stftImag: FloatArray,
+        mask: FloatArray,
+        numFrames: Int,
+        outSampleCount: Int
+    ): FloatArray
+    private external fun nativeApplyBroadcastVoiceChain(
+        dryPcm: FloatArray,
+        wetPcm: FloatArray,
+        sampleRate: Int,
+        presetOrdinal: Int,
+        strength: Float
+    ): ShortArray
 }

@@ -18,6 +18,7 @@ import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.MediaKind
 import com.caly.studio.core.model.TrackType
 import com.caly.studio.engine.shaders.CalyEffectFactory
+import java.io.File
 import kotlin.math.abs
 
 @UnstableApi
@@ -33,14 +34,15 @@ object CalyCompositionBuilder {
         val sequences = mutableListOf<EditedMediaItemSequence>()
 
         val sortedVideoClips = videoTrack.clips.sortedBy { it.startPositionMs }
+        val hasEnhancedVideoVoice = !videoTrack.isMuted && sortedVideoClips.any { hasActiveEnhancedVoice(it) }
         val videoTrackHasAudio = !videoTrack.isMuted && sortedVideoClips.any {
-            !it.isMuted && (it.volume > 0.01f || it.hasVolumeKeyframes) && it.kind != MediaKind.IMAGE
+            !it.isMuted && !hasActiveEnhancedVoice(it) && (it.volume > 0.01f || it.hasVolumeKeyframes) && it.kind != MediaKind.IMAGE
         }
         val videoItems = sortedVideoClips.map { clip ->
             buildEditedMediaItem(
                 clip = clip,
                 sequenceHasAudio = videoTrackHasAudio,
-                clipAudioMuted = videoTrack.isMuted || clip.isMuted || (clip.volume <= 0.01f && !clip.hasVolumeKeyframes),
+                clipAudioMuted = videoTrack.isMuted || clip.isMuted || hasActiveEnhancedVoice(clip) || (clip.volume <= 0.01f && !clip.hasVolumeKeyframes),
                 project = project,
                 targetShortEdge = targetShortEdge,
                 includeVideo = true
@@ -56,6 +58,34 @@ object CalyCompositionBuilder {
             .addItems(videoItems)
             .build()
 
+        if (hasEnhancedVideoVoice) {
+            val voiceSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            var addedVoice = false
+            for (clip in sortedVideoClips) {
+                if (hasActiveEnhancedVoice(clip) && !clip.isMuted && (clip.volume > 0.01f || clip.hasVolumeKeyframes)) {
+                    val enhancedClip = clip.copy(
+                        mediaUri = Uri.fromFile(File(clip.audioConfig.enhancedAudioPath!!)).toString()
+                    )
+                    voiceSeqBuilder.addItem(
+                        buildEditedMediaItem(
+                            clip = enhancedClip,
+                            sequenceHasAudio = true,
+                            clipAudioMuted = false,
+                            project = project,
+                            targetShortEdge = targetShortEdge,
+                            includeVideo = false
+                        )
+                    )
+                    addedVoice = true
+                } else {
+                    voiceSeqBuilder.addGap(clip.timelineDurationMs * 1000L)
+                }
+            }
+            if (addedVoice) {
+                sequences += voiceSeqBuilder.build()
+            }
+        }
+
         project.tracks
             .filter { it.type == TrackType.AUDIO && !it.isMuted && it.clips.isNotEmpty() }
             .forEach { audioTrack ->
@@ -63,8 +93,13 @@ object CalyCompositionBuilder {
                     .sortedBy { it.startPositionMs }
                     .filter { !it.isMuted && (it.volume > 0.01f || it.hasVolumeKeyframes) }
                 val audioItems = activeAudioClips.map { clip ->
+                    val resolvedClip = if (hasActiveEnhancedVoice(clip)) {
+                        clip.copy(mediaUri = Uri.fromFile(File(clip.audioConfig.enhancedAudioPath!!)).toString())
+                    } else {
+                        clip
+                    }
                     buildEditedMediaItem(
-                        clip = clip,
+                        clip = resolvedClip,
                         sequenceHasAudio = true,
                         clipAudioMuted = false,
                         project = project,
@@ -192,5 +227,12 @@ object CalyCompositionBuilder {
         }
 
         return builder.build()
+    }
+
+    private fun hasActiveEnhancedVoice(clip: Clip): Boolean {
+        val cfg = clip.audioConfig
+        if (!cfg.voiceEnhanceEnabled || cfg.voiceEnhanceBypassCompare) return false
+        val path = cfg.enhancedAudioPath ?: return false
+        return File(path).let { it.exists() && it.length() > 44L }
     }
 }

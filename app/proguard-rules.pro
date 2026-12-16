@@ -14,3 +14,5 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep class com.caly.studio.engine.nativecore.CalyNativeEngine { *; }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

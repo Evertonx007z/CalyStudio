@@ -30,6 +30,7 @@ dependencies {
     api(libs.androidx.media3.ui)
     api(libs.androidx.media3.effect)
     api(libs.androidx.media3.transformer)
+    implementation(libs.onnxruntime.android)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 }
