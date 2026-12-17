@@ -5,6 +5,14 @@
 #include <cstdint>
 #include <mutex>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#include <string>
+#endif
 
 namespace {
 
@@ -1276,5 +1284,181 @@ Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeFinishEnhancedImag
     }
     return outArr;
 }
+
+#ifdef _WIN32
+static std::wstring jstringToWString(JNIEnv* env, jstring jstr) {
+    if (jstr == nullptr) return L"";
+    const jchar* chars = env->GetStringChars(jstr, nullptr);
+    const jsize len = env->GetStringLength(jstr);
+    std::wstring out;
+    if (chars != nullptr && len > 0) {
+        out.assign(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(len));
+    }
+    if (chars != nullptr) {
+        env->ReleaseStringChars(jstr, chars);
+    }
+    return out;
+}
+
+static jstring wstringToJString(JNIEnv* env, const std::wstring& ws) {
+    return env->NewString(reinterpret_cast<const jchar*>(ws.data()), static_cast<jsize>(ws.size()));
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeWinOpenFiles(
+    JNIEnv* env,
+    jclass,
+    jstring titleStr,
+    jstring filterLabelStr,
+    jstring filterSpecStr,
+    jboolean multiSelect
+) {
+    const std::wstring title = jstringToWString(env, titleStr);
+    const std::wstring filterLabel = jstringToWString(env, filterLabelStr);
+    const std::wstring filterSpec = jstringToWString(env, filterSpecStr);
+
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool didInit = SUCCEEDED(hrInit);
+
+    std::vector<std::wstring> results;
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(hr) && dialog != nullptr) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dialog->GetOptions(&opts))) {
+            opts |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
+            if (multiSelect == JNI_TRUE) {
+                opts |= FOS_ALLOWMULTISELECT;
+            }
+            dialog->SetOptions(opts);
+        }
+        if (!title.empty()) {
+            dialog->SetTitle(title.c_str());
+        }
+        if (!filterLabel.empty() && !filterSpec.empty()) {
+            COMDLG_FILTERSPEC specs[2] = {
+                { filterLabel.c_str(), filterSpec.c_str() },
+                { L"Todos os arquivos (*.*)", L"*.*" }
+            };
+            dialog->SetFileTypes(2, specs);
+            dialog->SetFileTypeIndex(1);
+        }
+
+        HWND owner = GetActiveWindow();
+        if (SUCCEEDED(dialog->Show(owner))) {
+            IShellItemArray* items = nullptr;
+            if (SUCCEEDED(dialog->GetResults(&items)) && items != nullptr) {
+                DWORD count = 0;
+                if (SUCCEEDED(items->GetCount(&count))) {
+                    for (DWORD i = 0; i < count; ++i) {
+                        IShellItem* item = nullptr;
+                        if (SUCCEEDED(items->GetItemAt(i, &item)) && item != nullptr) {
+                            PWSTR path = nullptr;
+                            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                                results.emplace_back(path);
+                                CoTaskMemFree(path);
+                            }
+                            item->Release();
+                        }
+                    }
+                }
+                items->Release();
+            }
+        }
+        dialog->Release();
+    }
+
+    if (didInit) {
+        CoUninitialize();
+    }
+
+    jclass stringClass = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(results.size()), stringClass, nullptr);
+    for (size_t i = 0; i < results.size(); ++i) {
+        jstring s = wstringToJString(env, results[i]);
+        env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+        env->DeleteLocalRef(s);
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_caly_studio_engine_nativecore_CalyNativeEngine_nativeWinSaveFile(
+    JNIEnv* env,
+    jclass,
+    jstring titleStr,
+    jstring defaultDirStr,
+    jstring defaultFileNameStr,
+    jstring filterLabelStr,
+    jstring filterSpecStr,
+    jstring defaultExtStr
+) {
+    const std::wstring title = jstringToWString(env, titleStr);
+    const std::wstring defaultDir = jstringToWString(env, defaultDirStr);
+    const std::wstring defaultName = jstringToWString(env, defaultFileNameStr);
+    const std::wstring filterLabel = jstringToWString(env, filterLabelStr);
+    const std::wstring filterSpec = jstringToWString(env, filterSpecStr);
+    const std::wstring defaultExt = jstringToWString(env, defaultExtStr);
+
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool didInit = SUCCEEDED(hrInit);
+
+    std::wstring savedPath;
+    IFileSaveDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(hr) && dialog != nullptr) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dialog->GetOptions(&opts))) {
+            opts |= FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST;
+            dialog->SetOptions(opts);
+        }
+        if (!title.empty()) {
+            dialog->SetTitle(title.c_str());
+        }
+        if (!defaultName.empty()) {
+            dialog->SetFileName(defaultName.c_str());
+        }
+        if (!defaultExt.empty()) {
+            dialog->SetDefaultExtension(defaultExt.c_str());
+        }
+        if (!defaultDir.empty()) {
+            IShellItem* folder = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(defaultDir.c_str(), nullptr, IID_PPV_ARGS(&folder))) && folder != nullptr) {
+                dialog->SetFolder(folder);
+                folder->Release();
+            }
+        }
+        if (!filterLabel.empty() && !filterSpec.empty()) {
+            COMDLG_FILTERSPEC specs[2] = {
+                { filterLabel.c_str(), filterSpec.c_str() },
+                { L"Todos os arquivos (*.*)", L"*.*" }
+            };
+            dialog->SetFileTypes(2, specs);
+            dialog->SetFileTypeIndex(1);
+        }
+
+        HWND owner = GetActiveWindow();
+        if (SUCCEEDED(dialog->Show(owner))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                    savedPath.assign(path);
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+
+    if (didInit) {
+        CoUninitialize();
+    }
+
+    if (savedPath.empty()) return nullptr;
+    return wstringToJString(env, savedPath);
+}
+#endif
 
 }

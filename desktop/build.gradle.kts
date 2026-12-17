@@ -39,7 +39,16 @@ val buildDesktopNative = tasks.register("buildDesktopNative") {
             logger.warn("JNI headers not found in $javaHome; desktop will run with JVM fallback.")
             return@doLast
         }
-        val compiler = listOf("clang++", "g++").firstOrNull { candidate ->
+        val compilerCandidates = mutableListOf("clang++", "g++")
+        if (osName.contains("win")) {
+            compilerCandidates += listOf(
+                "C:\\msys64\\clang64\\bin\\clang++.exe",
+                "C:\\msys64\\ucrt64\\bin\\clang++.exe",
+                "C:\\msys64\\mingw64\\bin\\g++.exe",
+                "C:\\Program Files\\LLVM\\bin\\clang++.exe"
+            )
+        }
+        val compiler = compilerCandidates.firstOrNull { candidate ->
             runCatching {
                 val p = ProcessBuilder(candidate, "--version").redirectErrorStream(true).start()
                 p.waitFor() == 0
@@ -62,7 +71,7 @@ val buildDesktopNative = tasks.register("buildDesktopNative") {
             outFile.absolutePath
         )
         if (osName.contains("win")) {
-            cmd += listOf("-static-libstdc++", "-static-libgcc", "-Wl,--kill-at")
+            cmd += listOf("-static-libstdc++", "-static-libgcc", "-Wl,--kill-at", "-lole32", "-luuid", "-lshell32")
         } else {
             cmd += "-fPIC"
         }

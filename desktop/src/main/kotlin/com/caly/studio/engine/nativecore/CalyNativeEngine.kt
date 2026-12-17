@@ -272,6 +272,32 @@ object CalyNativeEngine {
         return out
     }
 
+    fun winOpenFiles(
+        title: String,
+        filterLabel: String,
+        filterSpec: String,
+        multiSelect: Boolean
+    ): List<String>? {
+        if (!isLoaded) return null
+        return runCatching {
+            nativeWinOpenFiles(title, filterLabel, filterSpec, multiSelect).toList()
+        }.getOrNull()
+    }
+
+    fun winSaveFile(
+        title: String,
+        defaultDir: String,
+        defaultFileName: String,
+        filterLabel: String,
+        filterSpec: String,
+        defaultExt: String
+    ): String? {
+        if (!isLoaded) return null
+        return runCatching {
+            nativeWinSaveFile(title, defaultDir, defaultFileName, filterLabel, filterSpec, defaultExt)
+        }.getOrNull()
+    }
+
     private external fun nativeVersion(): String
     private external fun nativeComputeWaveformPeaks(pcmSamples: ShortArray, bucketCount: Int): FloatArray
     private external fun nativeDetectBeatsMs(peaks: FloatArray, bucketDurationMs: Float, sensitivity: Float): LongArray
@@ -345,4 +371,18 @@ object CalyNativeEngine {
         presetOrdinal: Int,
         strength: Float
     ): IntArray
+    private external fun nativeWinOpenFiles(
+        title: String,
+        filterLabel: String,
+        filterSpec: String,
+        multiSelect: Boolean
+    ): Array<String>
+    private external fun nativeWinSaveFile(
+        title: String,
+        defaultDir: String,
+        defaultFileName: String,
+        filterLabel: String,
+        filterSpec: String,
+        defaultExt: String
+    ): String?
 }
