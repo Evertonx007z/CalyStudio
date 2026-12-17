@@ -332,11 +332,22 @@ fun DesktopSettingsDialog(
                     Text("Cor de Destaque", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DesktopColorGenerator.presets.forEach { preset ->
+                            val isObsidian = preset.argb == DesktopColorGenerator.OBSIDIAN_MONOCHROME_ARGB
+                            val isSelected = if (isObsidian) {
+                                DesktopColorGenerator.isMonochromeSeed(prefs.seedColorArgb, prefs.useDynamicColor)
+                            } else {
+                                !prefs.useDynamicColor && prefs.seedColorArgb == preset.argb
+                            }
                             DesktopColorSwatch(
                                 color = Color(preset.argb),
-                                selected = prefs.seedColorArgb == preset.argb,
+                                selected = isSelected,
                                 onClick = {
-                                    controller.updatePreferences { it.copy(seedColorArgb = preset.argb, useDynamicColor = false) }
+                                    controller.updatePreferences {
+                                        it.copy(
+                                            seedColorArgb = preset.argb,
+                                            useDynamicColor = isObsidian
+                                        )
+                                    }
                                 }
                             )
                         }

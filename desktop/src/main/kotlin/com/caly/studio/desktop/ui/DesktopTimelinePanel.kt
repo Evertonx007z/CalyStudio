@@ -234,11 +234,41 @@ fun DesktopTimelinePanel(
                             enabled = true,
                             onClick = { showAddTrackMenu = true }
                         )
-                        DropdownMenu(expanded = showAddTrackMenu, onDismissRequest = { showAddTrackMenu = false }) {
-                            DropdownMenuItem(text = { Text("Nova Faixa de Vídeo") }, onClick = { controller.addTrack(TrackType.VIDEO); showAddTrackMenu = false })
-                            DropdownMenuItem(text = { Text("Nova Faixa Overlay") }, onClick = { controller.addTrack(TrackType.OVERLAY); showAddTrackMenu = false })
-                            DropdownMenuItem(text = { Text("Nova Faixa de Texto") }, onClick = { controller.addTrack(TrackType.TEXT); showAddTrackMenu = false })
-                            DropdownMenuItem(text = { Text("Nova Faixa de Áudio") }, onClick = { controller.addTrack(TrackType.AUDIO); showAddTrackMenu = false })
+                        DropdownMenu(
+                            expanded = showAddTrackMenu,
+                            onDismissRequest = { showAddTrackMenu = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            TrackAddMenuItem(
+                                icon = Icons.Rounded.Movie,
+                                accent = Color(0xFF7C4DFF),
+                                title = "Faixa de Vídeo",
+                                subtitle = "Clipes principais de vídeo",
+                                onClick = { controller.addTrack(TrackType.VIDEO); showAddTrackMenu = false }
+                            )
+                            TrackAddMenuItem(
+                                icon = Icons.Rounded.Layers,
+                                accent = Color(0xFF00C2A8),
+                                title = "Faixa Overlay",
+                                subtitle = "PiP, fotos e PNGs transparentes",
+                                onClick = { controller.addTrack(TrackType.OVERLAY); showAddTrackMenu = false }
+                            )
+                            TrackAddMenuItem(
+                                icon = Icons.Rounded.Title,
+                                accent = Color(0xFFFF4D8D),
+                                title = "Faixa de Texto",
+                                subtitle = "Títulos cinéticos e legendas",
+                                onClick = { controller.addTrack(TrackType.TEXT); showAddTrackMenu = false }
+                            )
+                            TrackAddMenuItem(
+                                icon = Icons.Rounded.MusicNote,
+                                accent = Color(0xFFFF9800),
+                                title = "Faixa de Áudio",
+                                subtitle = "Músicas, narração e efeitos",
+                                onClick = { controller.addTrack(TrackType.AUDIO); showAddTrackMenu = false }
+                            )
                         }
                     }
                 }
@@ -1434,4 +1464,52 @@ private fun TimelineToolPill(
             Text(label, style = MaterialTheme.typography.labelSmall, color = effTint, fontWeight = FontWeight.SemiBold)
         }
     }
+}
+
+@Composable
+private fun TrackAddMenuItem(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(vertical = 2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        onClick = onClick
+    )
 }

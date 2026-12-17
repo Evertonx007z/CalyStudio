@@ -74,8 +74,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.caly.studio.core.model.AnimatableProperty
+import com.caly.studio.core.model.AspectRatio
 import com.caly.studio.core.model.AudioEqPreset
 import com.caly.studio.core.model.BezierEasing
+import com.caly.studio.core.model.CalyProject
 import com.caly.studio.core.model.Clip
 import com.caly.studio.core.model.ClipColorGrade
 import com.caly.studio.core.model.ClipTextConfig
@@ -109,11 +111,16 @@ fun DesktopInspectorPanel(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         if (clip == null) {
-            Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Inspetor", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            val activeProject = state.activeProject
+            if (activeProject != null) {
+                ProjectDetailsInspector(
+                    project = activeProject,
+                    controller = controller
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "Selecione um clipe na linha do tempo para ajustar cor, movimento, texto, áudio ou IA.",
+                        text = "Selecione um clipe na linha do tempo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -877,4 +884,196 @@ private fun InspectorSlider(
 private fun formatSignedPercent(v: Float): String {
     val pct = (v * 100).roundToInt()
     return if (pct > 0) "+$pct%" else "$pct%"
+}
+
+@Composable
+private fun ProjectDetailsInspector(
+    project: CalyProject,
+    controller: DesktopStudioController
+) {
+    val (resW, resH) = project.aspectRatio.resolveDimensions(project.exportSettings.resolution.shortEdgePx)
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Detalhes do Projeto",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                ) {
+                    Text(
+                        text = "${project.aspectRatio.label} · ${project.frameRate} fps",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Text(
+                text = project.name,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProjectSpecTile(
+                        label = "Resolução",
+                        value = "${resW}x${resH}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    ProjectSpecTile(
+                        label = "Duração",
+                        value = formatDurationShort(project.totalDurationMs),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProjectSpecTile(
+                        label = "Faixas",
+                        value = "${project.tracks.size}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    ProjectSpecTile(
+                        label = "Clipes",
+                        value = "${project.clipCount}",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(
+                    text = "Proporção do Canvas",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                DesktopSegmentedSelector(
+                    options = AspectRatio.entries,
+                    selected = project.aspectRatio,
+                    labelOf = { it.label },
+                    onSelect = { controller.setAspectRatio(it) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Atalhos do Estúdio",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    ShortcutHintRow("Play / Pause", "Espaço")
+                    ShortcutHintRow("Dividir na agulha", "Ctrl + B")
+                    ShortcutHintRow("Duplicar clipe", "Ctrl + D")
+                    ShortcutHintRow("Desfazer / Refazer", "Ctrl + Z / Y")
+                    ShortcutHintRow("Avançar 1 quadro", "← / →")
+                    ShortcutHintRow("Zoom na timeline", "Ctrl + Scroll")
+                    ShortcutHintRow("Exportar MP4", "Ctrl + E")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectSpecTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShortcutHintRow(action: String, keys: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = action,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Text(
+                text = keys,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
 }
