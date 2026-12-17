@@ -167,26 +167,38 @@ fun DesktopInspectorPanel(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    tabs.forEach { tab ->
-                        val selected = tab == activeTab
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { controller.setInspectorTab(tab) }
+                val tabRows = if (tabs.size > 4) tabs.chunked(3) else listOf(tabs)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    tabRows.forEach { rowTabs ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            rowTabs.forEach { tab ->
+                                val selected = tab == activeTab
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { controller.setInspectorTab(tab) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -743,10 +755,10 @@ private fun AudioInspectorSection(
 
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
         FadeCurve.entries.forEach { curve ->
-            FilterChip(
+            DesktopStudioChoiceChip(
+                label = curve.name.lowercase().replaceFirstChar { it.uppercase() },
                 selected = cfg.fadeCurve == curve,
                 onClick = { controller.updateSelectedClipAudio { it.copy(fadeCurve = curve) } },
-                label = { Text(curve.name.lowercase().replaceFirstChar { it.uppercase() }) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -755,12 +767,12 @@ private fun AudioInspectorSection(
     InspectorSlider("Tom (Pitch)", cfg.pitchSemitones, -12f..12f, "${cfg.pitchSemitones.roundToInt()} st", controller) { v ->
         controller.updateSelectedClipAudio(recordHistory = false) { it.copy(pitchSemitones = v) }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
         listOf(-6f, -3f, 0f, 3f, 6f).forEach { st ->
-            FilterChip(
+            DesktopStudioChoiceChip(
+                label = if (st > 0f) "+${st.toInt()}" else "${st.toInt()}",
                 selected = abs(cfg.pitchSemitones - st) < 0.35f,
                 onClick = { controller.updateSelectedClipAudio { it.copy(pitchSemitones = st) } },
-                label = { Text(if (st > 0f) "+${st.toInt()}" else "${st.toInt()}") },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -771,13 +783,19 @@ private fun AudioInspectorSection(
     }
 
     Text("Equalizador 3 Bandas (DSP Real)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AudioEqPreset.entries.forEach { preset ->
-            FilterChip(
-                selected = cfg.eqPreset == preset,
-                onClick = { controller.applyEqPreset(preset) },
-                label = { Text(preset.name.replace('_', ' ')) }
-            )
+    val eqRows = AudioEqPreset.entries.chunked(3)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        eqRows.forEach { rowPresets ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                rowPresets.forEach { preset ->
+                    DesktopStudioChoiceChip(
+                        label = preset.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() },
+                        selected = cfg.eqPreset == preset,
+                        onClick = { controller.applyEqPreset(preset) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
     InspectorSlider("Graves (140 Hz)", cfg.bassDb, -12f..12f, String.format(Locale.US, "%+.1f dB", cfg.bassDb), controller) { v ->
@@ -808,10 +826,10 @@ private fun AudioInspectorSection(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 listOf(1.65f to "Suave", 1.35f to "Normal", 1.15f to "Intenso").forEach { (sens, lbl) ->
-                    FilterChip(
+                    DesktopStudioChoiceChip(
+                        label = lbl,
                         selected = abs(beatSensitivity - sens) < 0.05f,
                         onClick = { beatSensitivity = sens },
-                        label = { Text(lbl) },
                         modifier = Modifier.weight(1f)
                     )
                 }

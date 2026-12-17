@@ -685,6 +685,11 @@ private fun PreviewSelectionOverlay(
     val livePreview by controller.livePreview.collectAsState()
     val timeMs = livePreview.playheadMs
     val liveFrames = livePreview.frames
+    val primaryGizmoColor = MaterialTheme.colorScheme.primary
+    val primaryGizmoArgb = ((primaryGizmoColor.alpha * 255f).roundToInt() shl 24) or
+        ((primaryGizmoColor.red * 255f).roundToInt() shl 16) or
+        ((primaryGizmoColor.green * 255f).roundToInt() shl 8) or
+        (primaryGizmoColor.blue * 255f).roundToInt()
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         drawIntoCanvas { composeCanvas ->
@@ -707,7 +712,7 @@ private fun PreviewSelectionOverlay(
                     val b = DesktopTextRenderer.measureTextBounds(clip.textConfig!!, baseW, baseH)
                     bw = b.boxWidthPx * tr.scale * zoom
                     bh = b.boxHeightPx * tr.scale * zoom
-                    gizmoColor = 0xFF7C4DFF.toInt()
+                    gizmoColor = primaryGizmoArgb
                 } else {
                     val skImg = liveFrames[clip.id]
                     val iw = (skImg?.width ?: clip.width).toFloat().coerceAtLeast(1f)
@@ -719,7 +724,7 @@ private fun PreviewSelectionOverlay(
                     }
                     bw = iw * fitScale * tr.scale * zoom
                     bh = ih * fitScale * tr.scale * zoom
-                    gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else 0xFFB388FF.toInt()
+                    gizmoColor = if (track.type == TrackType.OVERLAY) 0xFF00E5FF.toInt() else primaryGizmoArgb
                 }
                 drawSelectionGizmo(
                     skCanvas = skCanvas,
@@ -746,10 +751,16 @@ private fun drawSelectionGizmo(
 ) {
     val hw = (bw * 0.5f).coerceAtLeast(12f)
     val hh = (bh * 0.5f).coerceAtLeast(12f)
+    val shadowPaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.STROKE
+        strokeWidth = 3.8f
+        color = 0x99000000.toInt()
+    }
     val borderPaint = Paint().apply {
         isAntiAlias = true
         mode = PaintMode.STROKE
-        strokeWidth = 2f
+        strokeWidth = 1.8f
         color = accentArgb
     }
     val handleFill = Paint().apply {
@@ -759,12 +770,13 @@ private fun drawSelectionGizmo(
     val handleStroke = Paint().apply {
         isAntiAlias = true
         mode = PaintMode.STROKE
-        strokeWidth = 2f
-        color = accentArgb
+        strokeWidth = 1.8f
+        color = 0xCC0B0B0E.toInt()
     }
     skCanvas.save()
     skCanvas.translate(cx, cy)
     skCanvas.rotate(rotationDeg)
+    skCanvas.drawRect(Rect.makeLTRB(-hw, -hh, hw, hh), shadowPaint)
     skCanvas.drawRect(Rect.makeLTRB(-hw, -hh, hw, hh), borderPaint)
     val corners = arrayOf(
         -hw to -hh,
@@ -777,10 +789,12 @@ private fun drawSelectionGizmo(
         skCanvas.drawCircle(x, y, 5.5f, handleStroke)
     }
     val knobY = -hh - 26f
+    skCanvas.drawLine(0f, -hh, 0f, knobY + 6f, shadowPaint)
     skCanvas.drawLine(0f, -hh, 0f, knobY + 6f, borderPaint)
     skCanvas.drawCircle(0f, knobY, 6.5f, handleFill)
     skCanvas.drawCircle(0f, knobY, 6.5f, handleStroke)
     skCanvas.restore()
+    shadowPaint.close()
     borderPaint.close()
     handleFill.close()
     handleStroke.close()

@@ -1434,14 +1434,15 @@ class DesktopStudioController {
         if (clip.kind == MediaKind.TEXT) return
         scope.launch {
             if (clip.kind == MediaKind.VIDEO || clip.kind == MediaKind.IMAGE) {
-                val count = if (clip.kind == MediaKind.IMAGE) 1 else ((clip.timelineDurationMs / 1800L).toInt().coerceIn(3, 12))
+                val count = if (clip.kind == MediaKind.IMAGE) 1 else ((clip.timelineDurationMs / 1500L).toInt().coerceIn(4, 24))
                 val thumbs = DesktopMediaProbe.extractThumbnailStrip(clip.mediaUri, clip.trimStartMs, clip.trimEndMs, count)
                 if (thumbs.isNotEmpty()) {
                     _state.update { it.copy(clipThumbnails = it.clipThumbnails + (clip.id to thumbs)) }
                 }
             }
             if (clip.kind == MediaKind.AUDIO || clip.kind == MediaKind.VIDEO) {
-                val peaks = DesktopMediaProbe.extractWaveformPeaks(clip.mediaUri, bucketCount = 110)
+                val buckets = (clip.timelineDurationMs / 65L).toInt().coerceIn(180, 2600)
+                val peaks = DesktopMediaProbe.extractWaveformPeaks(clip.mediaUri, bucketCount = buckets)
                 if (peaks.isNotEmpty()) {
                     _state.update { it.copy(clipWaveforms = it.clipWaveforms + (clip.id to peaks)) }
                 }

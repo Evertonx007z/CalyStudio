@@ -159,21 +159,21 @@ fun DesktopExportDialog(
                     Text(prog.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     val quickPresets = listOf(
                         Triple("Social", ExportResolution.FHD_1080P, 30),
                         Triple("Fluido", ExportResolution.FHD_1080P, 60),
                         Triple("Cinema 4K", ExportResolution.UHD_4K, 24)
                     )
                     quickPresets.forEach { (lbl, res, fps) ->
-                        FilterChip(
+                        DesktopStudioChoiceChip(
+                            label = lbl,
                             selected = settings.resolution == res && settings.frameRate == fps,
                             onClick = {
                                 controller.setExportSettings(
                                     settings.withAdaptedBitrate(resolution = res, frameRate = fps, aspectRatio = project.aspectRatio)
                                 )
                             },
-                            label = { Text(lbl) },
                             modifier = Modifier.weight(1f)
                         )
                     }

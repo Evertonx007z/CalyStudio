@@ -108,6 +108,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.caly.studio.core.model.Clip
@@ -167,7 +168,7 @@ fun DesktopTimelinePanel(
     val startPadPx = 0f
     val totalTimelineMs = max(project.totalDurationMs + 15_000L, 45_000L)
     val contentWidthDp = with(density) { ((totalTimelineMs / 1000f) * pps).toDp() }
-    val trackHeaderWidth = 178.dp
+    val trackHeaderWidth = 194.dp
     val trackHeight = state.preferences.timelineTrackHeightDp.coerceIn(44, 84).dp
     val trackSpacing = 6.dp
     val trackHeightPx = with(density) { trackHeight.toPx() }
@@ -372,6 +373,7 @@ fun DesktopTimelinePanel(
                             pps = pps,
                             startPadPx = startPadPx,
                             widthDp = contentWidthDp,
+                            hScroll = hScroll,
                             onSeekMs = { controller.seekTo(it) }
                         )
 
@@ -429,6 +431,7 @@ fun DesktopTimelinePanel(
                                                 trackStridePx = trackStridePx,
                                                 pps = pps,
                                                 startPadPx = startPadPx,
+                                                hScroll = hScroll,
                                                 playheadMsProvider = { state.playheadMs },
                                                 thumbnails = state.clipThumbnails[clip.id].orEmpty(),
                                                 waveform = state.clipWaveforms[clip.id],
@@ -637,6 +640,7 @@ private fun DesktopDraggableClipBlock(
     trackStridePx: Float,
     pps: Float,
     startPadPx: Float,
+    hScroll: androidx.compose.foundation.ScrollState,
     playheadMsProvider: () -> Long,
     thumbnails: List<ImageBitmap>,
     waveform: FloatArray?,
@@ -776,28 +780,72 @@ private fun DesktopDraggableClipBlock(
                 }
         ) {
             if (thumbnails.isNotEmpty()) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    thumbnails.forEach { bmp ->
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.72f,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val clipW = size.width.coerceAtLeast(1f)
+                    val clipH = size.height.coerceAtLeast(1f)
+                    val firstThumb = thumbnails.first()
+                    val aspect = (firstThumb.width.toFloat() / firstThumb.height.toFloat().coerceAtLeast(1f)).coerceIn(0.6f, 2.2f)
+                    val tileW = (clipH * aspect).coerceIn(56f, 160f)
+                    val totalTiles = ((clipW / tileW).toInt() + 1).coerceAtLeast(1)
+                    val viewLeft = (hScroll.value - effectiveLeftPx - tileW).coerceAtLeast(0f)
+                    val viewW = hScroll.viewportSize.takeIf { it > 0 }?.toFloat() ?: 1600f
+                    val viewRight = (hScroll.value + viewW - effectiveLeftPx + tileW).coerceAtMost(clipW)
+                    val startTile = (viewLeft / tileW).toInt().coerceIn(0, totalTiles - 1)
+                    val endTile = (viewRight / tileW).toInt().coerceIn(startTile, totalTiles - 1)
+                    for (t in startTile..endTile) {
+                        val thumbIdx = ((t.toFloat() / totalTiles.toFloat()) * thumbnails.size).toInt().coerceIn(0, thumbnails.lastIndex)
+                        val bmp = thumbnails[thumbIdx]
+                        val dx = (t * tileW).roundToInt()
+                        val dw = (tileW + 1f).roundToInt().coerceAtLeast(1)
+                        drawImage(
+                            image = bmp,
+                            dstOffset = IntOffset(dx, 0),
+                            dstSize = IntSize(dw, clipH.roundToInt().coerceAtLeast(1)),
+                            alpha = 0.84f
                         )
                     }
+                    drawRect(Color.Black.copy(alpha = 0.14f))
                 }
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.16f)))
             } else if (waveform != null && waveform.isNotEmpty() && clip.kind == MediaKind.AUDIO) {
-                Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp)) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(vertical = 5.dp)) {
                     val count = waveform.size
-                    val barW = (size.width / count.coerceAtLeast(1)).coerceAtLeast(2f)
+                    val clipW = size.width.coerceAtLeast(1f)
                     val centerY = size.height * 0.5f
-                    val strokeW = (barW * 0.56f).coerceIn(1.8f, 4.2f)
-                    for (i in waveform.indices) {
-                        val h = (waveform[i] * size.height * 0.85f).coerceAtLeast(4f)
-                        val x = i * barW + barW * 0.5f
-                        drawLine(accent.copy(alpha = 0.9f), Offset(x, centerY - h * 0.5f), Offset(x, centerY + h * 0.5f), strokeWidth = strokeW, cap = StrokeCap.Round)
+                    val viewW = hScroll.viewportSize.takeIf { it > 0 }?.toFloat() ?: 1600f
+                    val visLeft = (hScroll.value - effectiveLeftPx - 24f).coerceAtLeast(0f)
+                    val visRight = (hScroll.value + viewW - effectiveLeftPx + 24f).coerceAtMost(clipW)
+                    if (visRight > visLeft) {
+                        drawLine(
+                            color = accent.copy(alpha = 0.35f),
+                            start = Offset(visLeft, centerY),
+                            end = Offset(visRight, centerY),
+                            strokeWidth = 1f
+                        )
+                        val barW = clipW / count.coerceAtLeast(1)
+                        val step = (3.2f / barW.coerceAtLeast(0.1f)).toInt().coerceAtLeast(1)
+                        val strokeW = (barW * step * 0.62f).coerceIn(1.6f, 3.2f)
+                        val startIdx = (visLeft / barW).toInt().coerceIn(0, count - 1)
+                        val endIdx = (visRight / barW).toInt().coerceIn(startIdx, count - 1)
+                        var i = startIdx - (startIdx % step)
+                        while (i <= endIdx) {
+                            var peak = waveform[i]
+                            if (step > 1) {
+                                val subEnd = (i + step).coerceAtMost(count)
+                                for (k in (i + 1) until subEnd) {
+                                    if (waveform[k] > peak) peak = waveform[k]
+                                }
+                            }
+                            val h = (peak * size.height * 0.86f).coerceAtLeast(3f)
+                            val x = i * barW + (barW * step) * 0.5f
+                            drawLine(
+                                color = accent.copy(alpha = 0.92f),
+                                start = Offset(x, centerY - h * 0.5f),
+                                end = Offset(x, centerY + h * 0.5f),
+                                strokeWidth = strokeW,
+                                cap = StrokeCap.Round
+                            )
+                            i += step
+                        }
                     }
                 }
             }
@@ -874,10 +922,14 @@ private fun DesktopDraggableClipBlock(
                 }
             }
 
+            val clipWidthPx = ((clip.timelineDurationMs / 1000f) * pps).coerceAtLeast(36f)
+            val basePadPx = with(density) { (if (showHandles) handleW + 5.dp else 6.dp).toPx() }
+            val stickyOffsetPx = (hScroll.value - effectiveLeftPx + 8f).coerceIn(0f, (clipWidthPx - 160f).coerceAtLeast(0f))
+            val stickyPadDp = with(density) { (basePadPx + stickyOffsetPx).toDp() }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = if (showHandles) handleW + 5.dp else 6.dp, end = if (showHandles) handleW + 5.dp else 6.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = stickyPadDp, end = if (showHandles) handleW + 5.dp else 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1284,6 +1336,7 @@ private fun TimeRulerBar(
     pps: Float,
     startPadPx: Float,
     widthDp: Dp,
+    hScroll: androidx.compose.foundation.ScrollState,
     onSeekMs: (Long) -> Unit
 ) {
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1295,6 +1348,9 @@ private fun TimeRulerBar(
         else -> 10
     }
     val totalSecs = (totalMs / 1000L).toInt()
+    val viewW = hScroll.viewportSize.takeIf { it > 0 }?.toFloat() ?: 1600f
+    val visStartSec = (((hScroll.value - startPadPx - 120f) / pps).toInt().coerceAtLeast(0) / stepSec) * stepSec
+    val visEndSec = ((((hScroll.value + viewW - startPadPx + 120f) / pps).toInt() + stepSec).coerceAtMost(totalSecs))
 
     Box(
         modifier = Modifier
@@ -1316,7 +1372,7 @@ private fun TimeRulerBar(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            for (s in 0..totalSecs step stepSec) {
+            for (s in visStartSec..visEndSec step stepSec) {
                 val x = startPadPx + s * pps
                 drawLine(tickColor, Offset(x, size.height * 0.45f), Offset(x, size.height), 1.2f)
                 val halfX = startPadPx + (s + stepSec * 0.5f) * pps
@@ -1325,7 +1381,7 @@ private fun TimeRulerBar(
                 }
             }
         }
-        for (s in 0..totalSecs step stepSec) {
+        for (s in visStartSec..visEndSec step stepSec) {
             val xPx = (startPadPx + s * pps).roundToInt()
             Text(
                 text = formatDurationShort(s * 1000L),
@@ -1384,13 +1440,21 @@ private fun TrackHeaderCell(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
+            val clipCountLabel = when (track.clips.size) {
+                0 -> "Vazia"
+                1 -> "1 clipe"
+                else -> "${track.clips.size} clipes"
+            }
             Text(
-                text = "${track.clips.size} clipe(s)",
+                text = clipCountLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {

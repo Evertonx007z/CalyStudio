@@ -341,7 +341,7 @@ object DesktopMediaProbe {
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var totalBytes = 0
-            val maxBytes = 1_600_000
+            val maxBytes = 9_600_000
             proc.inputStream.use { input ->
                 while (totalBytes < maxBytes) {
                     val read = input.read(buf)
